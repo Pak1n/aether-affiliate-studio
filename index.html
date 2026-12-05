@@ -77,6 +77,17 @@
         <p>อัปโหลดลิงก์และรูปสินค้า → คิดสคริปต์จากข้อมูลจริงหลายแหล่ง → กดรับสคริปต์ → สร้างและตรวจฉาก/ตัวละคร → ตัดต่อและพากย์เสียง</p>
       </div>
 
+      <!-- แถบสถานะเปอร์เซ็นต์แบบ Countdown (100% -> 0%) -->
+      <div id="countdownBox" class="countdown-box hidden" aria-live="polite">
+        <div class="countdown-top">
+          <span id="countdownLabel" class="countdown-label">กำลังประมวลผล...</span>
+          <span id="countdownMeta" class="countdown-meta">เหลือ 100%</span>
+        </div>
+        <div class="countdown-track">
+          <div id="countdownBar" class="countdown-fill" style="width: 100%;"></div>
+        </div>
+      </div>
+
       <!-- ขั้นที่ 1: ลิงก์สินค้า + รูปสินค้า + หัวข้อ/บริบทเพิ่มเติม -->
       <div class="stage-card">
         <div class="stage-card-head">
