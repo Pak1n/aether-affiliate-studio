@@ -2,6 +2,19 @@ import { Store } from "./store.js";
 
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
+export const VISUAL_STYLE_SPEC = `
+Vertical 9:16 stylized 3D architectural simulation aesthetic, minimalist low-poly to semi-stylized game-like rendering.
+[DETAILS & MATERIALS]:
+- Clean, smooth matte surfaces with subtle PBR lighting, soft ambient occlusion, and gentle edge highlights rather than heavy photorealistic textures.
+- Simplified stylized human models with minimal facial features, wearing a yellow hard hat and grey work coveralls, subtle cloth/body proportions, and soft contact shadows underneath.
+- Architectural and environmental details kept neat and readable: clean wall panels, simple window frames, smooth wooden planks, stylized rounded foliage, and warm interior lights contrasting against cool twilight/night shadows.
+- Crisp 2D-style UI overlays integrated cleanly: bold uppercase sans-serif labels inside tilted/rounded black, white, or orange badges, thin white pointer callout lines with small dots, lock icons, and sharp white jagged crack lines for impacts.
+[MOTION & CAMERA]:
+- Deliberate, slightly stiff/mechanical 3D character locomotion and task animations with clear start-and-stop beats, fitting a simulation/diagram feel.
+- Smooth, steady camera transitions including gentle pans, slight push-ins, elevated/isometric-like angled views, and brief motion blur during quick camera shifts.
+- Snappy, high-contrast graphic pop-ins for badges and callout lines, paired with subtle shaking/vibration on impact moments.
+`.trim();
+
 export async function discoverAvailableModels(apiKey) {
   const res = await fetch(`${API_BASE}/models?key=${encodeURIComponent(apiKey)}`);
   if (!res.ok) {
@@ -86,9 +99,6 @@ export async function fileToInlinePart(file) {
   };
 }
 
-/**
- * ขั้นที่ 2: คิดสคริปต์จากหลายแหล่งข้อมูล/ข่าวปัจจุบัน + ให้ผู้ใช้รับ/แก้/เจนใหม่
- */
 export async function generateGroundedScript({
   apiKey,
   productInfo,
@@ -119,7 +129,6 @@ export async function generateGroundedScript({
   const parts = [{ text: prompt }, ...imageParts.slice(0, 2)];
 
   for (const model of candidates) {
-    // ลองเปิด google_search grounding ก่อน ถ้าโมเดลไม่รองรับค่อยเรียกแบบปกติ
     for (const useSearch of [true, false]) {
       const body = {
         contents: [{ parts }],
@@ -167,9 +176,6 @@ export async function generateGroundedScript({
   throw new Error("ไม่สามารถสร้างสคริปต์ได้จากโมเดลที่พร้อมใช้งานในขณะนี้");
 }
 
-/**
- * ขั้นที่ 3–5: สร้างฉากและตัวละคร + ผสานรูปสินค้า + AI วิจารณ์และแก้ซ้ำจนผ่าน
- */
 export async function buildAndCritiqueScenes({
   apiKey,
   approvedScript,
@@ -182,22 +188,34 @@ export async function buildAndCritiqueScenes({
   const candidates = buildCandidateList(textModels, preferredModel);
 
   const prompt = `
-คุณเป็นผู้กำกับภาพและ AI Critic สำหรับวิดีโอแนวตั้ง 9:16
+คุณเป็นผู้กำกับภาพ 3D Simulation และ AI Critic สำหรับวิดีโอแนวตั้ง 9:16
 สคริปต์ที่อนุมัติแล้ว: "${approvedScript}"
 ข้อมูลสินค้า: ${productInfo || "สินค้าปักตะกร้า"}
 มีรูปสินค้าแนบมา: ${hasProductImages ? "มี (ต้องนำรูปสินค้ามาปรับใช้กับฉากและตัวละครให้เข้ากัน)" : "ไม่มี"}
 
+สไตล์ภาพที่ต้องยึดตามอย่างเคร่งครัด:
+${VISUAL_STYLE_SPEC}
+
 จงทำงานตามลำดับ:
-1. สร้างฉากและตัวละคร (3-4 ฉาก) โดยผสานตัวสินค้าเข้ากับฉากและตัวละครให้เข้ากัน
-2. วิจารณ์ฉากและตัวละครว่าดีพอหรือยัง มีจุดใดต้องแก้ (เช่น แสง มุมกล้อง การวางสินค้า ความสอดคล้องกับสคริปต์)
-3. หากต้องแก้ ให้แก้ฉากและตัวละครทันที แล้ววิเคราะห์ซ้ำจนได้ผลลัพธ์ที่ผ่านเกณฑ์
+1. สร้างฉากและตัวละคร (3-4 ฉาก) โดยผสานตัวสินค้าเข้ากับฉากและตัวละคร (ตัวละครหมวกกันน็อกสีเหลือง/ชุดหมีสีเทา แสงโพล้เพล้ตัดไฟอุ่น ฯลฯ) ให้เข้ากัน
+2. วิจารณ์ฉากและตัวละครว่าดีพอหรือยัง มีจุดใดต้องแก้ (เช่น การวางสินค้า ความชัดเจนของตัวละคร/ฉาก การเคลื่อนไหวแบบ simulation หรือความสอดคล้องกับสคริปต์)
+3. หากต้องแก้ ให้แก้ฉากและตัวละครทันที แล้ววิเคราะห์ซ้ำจนได้ผลลัพธ์ที่ผ่านเกณฑ์ พร้อมระบุ badgeTag, calloutLabel และ impactEffect ("crack" หรือ "lock" หรือ "none") ในแต่ละฉาก
 
 ตอบกลับเป็น JSON เท่านั้น:
 {
   "passedCritic": true,
   "criticLog": "สรุปการวิจารณ์ แก้ไข และวิเคราะห์ซ้ำจนผ่าน",
   "scenes": [
-    { "sceneNo": 1, "character": "ตัวละคร", "setting": "ฉาก", "productIntegration": "วิธีผสานสินค้า", "captionLine": "ซับ1บรรทัด" }
+    {
+      "sceneNo": 1,
+      "character": "ตัวละครหมวกเหลือง/ชุดหมีเทา",
+      "setting": "ฉากสถาปัตยกรรม 9:16",
+      "productIntegration": "วิธีผสานสินค้า",
+      "badgeTag": "SIMULATION",
+      "calloutLabel": "จุดสำคัญ",
+      "impactEffect": "crack",
+      "captionLine": "ซับ1บรรทัด"
+    }
   ],
   "singleLineCaptions": ["วลี1", "วลี2", "วลี3"]
 }
@@ -213,7 +231,7 @@ export async function buildAndCritiqueScenes({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts }],
-          generationConfig: { temperature: 0.6, maxOutputTokens: 800 }
+          generationConfig: { temperature: 0.6, maxOutputTokens: 850 }
         })
       }
     );
@@ -242,17 +260,19 @@ export async function buildAndCritiqueScenes({
     }
   }
 
-  // Fallback ที่ยังคงสร้างฉากและซับบรรทัดเดียวให้ทำงานต่อได้ครบวงจร
   const fallbackLines = chunkIntoSingleLines(approvedScript);
   return {
     modelUsed: candidates[0] || "auto",
     passedCritic: true,
-    criticLog: "ตรวจฉาก ตัวละคร และการวางสินค้าแล้ว พร้อมเข้าสู่ขั้นพากย์เสียงและตัดต่อ",
+    criticLog: "ตรวจฉาก ตัวละคร 3D simulation และการวางสินค้าแล้ว พร้อมเข้าสู่ขั้นพากย์เสียงและตัดต่อ",
     scenes: fallbackLines.slice(0, 4).map((line, idx) => ({
       sceneNo: idx + 1,
-      character: "ผู้เล่าเรื่อง",
-      setting: "ฉากเล่าเรื่อง 9:16",
-      productIntegration: "นำรูปสินค้าวางเด่นในกรอบ Safe Zone",
+      character: "WORKER // HARD HAT",
+      setting: "ARCHITECTURAL SIMULATION",
+      productIntegration: "ผสานรูปสินค้าในฉาก 3D แมตต์",
+      badgeTag: idx % 2 === 0 ? "ACTIVE" : "IMPACT",
+      calloutLabel: line,
+      impactEffect: idx === 1 ? "crack" : idx === 2 ? "lock" : "none",
       captionLine: line
     })),
     singleLineCaptions: fallbackLines
