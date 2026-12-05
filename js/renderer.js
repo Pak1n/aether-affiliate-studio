@@ -84,48 +84,168 @@ export class AffiliateVideoRenderer {
     const { width: w, height: h } = this.canvas;
     const ctx = this.ctx;
 
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, "#f5f5f7");
-    grad.addColorStop(1, "#e5e5ea");
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-
     const shotDur = 1.6;
     const shotIdx = Math.floor(sec / shotDur);
-    const zoom = 1 + ((sec % shotDur) / shotDur) * 0.08;
+    const shotT = (sec % shotDur) / shotDur;
+    const activeScene = this.scenes.length > 0 ? this.scenes[shotIdx % this.scenes.length] : null;
+    const isImpact = activeScene?.impactEffect === "crack" && shotT > 0.45 && shotT < 0.85;
 
+    // แรงสั่นเบาๆ ช่วง impact
+    const shakeX = isImpact ? Math.sin(sec * 55) * 9 : 0;
+    const shakeY = isImpact ? Math.cos(sec * 48) * 7 : 0;
+
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+
+    // 1. ฉากโพล้เพล้ตัดแสงภายในอบอุ่น สไตล์ 3D Architectural Simulation แบบแมตต์
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+    skyGrad.addColorStop(0, "#263248");
+    skyGrad.addColorStop(0.55, "#465873");
+    skyGrad.addColorStop(1, "#2b303a");
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // แผงผนังสถาปัตยกรรม + หน้าต่างไฟอุ่น + พื้นไม้แมตต์มุมกึ่งไอโซเมตริก
+    ctx.fillStyle = "#cfd5df";
+    ctx.fillRect(80, 260, w - 160, 680);
+
+    // หน้าต่างแสงไฟอุ่นตัดเงาโพล้เพล้
+    ctx.fillStyle = "#ffbe55";
+    ctx.fillRect(150, 340, 220, 190);
+    ctx.strokeStyle = "#f4f6f9";
+    ctx.lineWidth = 10;
+    ctx.strokeRect(150, 340, 220, 190);
+
+    // พื้นไม้กระดานเรียบเนียน
+    const woodGrad = ctx.createLinearGradient(0, 920, 0, h);
+    woodGrad.addColorStop(0, "#b5895a");
+    woodGrad.addColorStop(1, "#7c5834");
+    ctx.fillStyle = woodGrad;
+    ctx.beginPath();
+    ctx.moveTo(0, 960);
+    ctx.lineTo(w, 880);
+    ctx.lineTo(w, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    ctx.fill();
+
+    // 2. รูปสินค้า (ที่แนบหรือดึงจากลิงก์) ผสานในฉากพร้อมซูมขยับนุ่มๆ
+    const zoom = 1 + shotT * 0.06;
     const readyImgs = this.mediaItems.filter((img) => img.complete && img.naturalWidth > 0);
     if (readyImgs.length > 0) {
       const img = readyImgs[shotIdx % readyImgs.length];
-      const ratio = Math.max(w / img.naturalWidth, h / img.naturalHeight) * zoom;
+      const boxW = 540 * zoom;
+      const boxH = 540 * zoom;
+      const cx = w * 0.56;
+      const cy = h * 0.37;
+
+      // เงาใต้ตัวสินค้า
+      ctx.fillStyle = "rgba(10, 14, 22, 0.32)";
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + boxH * 0.52, boxW * 0.36, 26, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH, 28);
+      ctx.clip();
+      const ratio = Math.max(boxW / img.naturalWidth, boxH / img.naturalHeight);
       const dw = img.naturalWidth * ratio;
       const dh = img.naturalHeight * ratio;
-      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-    } else {
-      ctx.fillStyle = "#1d1d1f";
-      ctx.font = "600 40px 'Noto Sans Thai', sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("แนบรูปหรือลิงก์สินค้าเพื่อแสดงในฉาก", w * 0.48, h * 0.36);
+      ctx.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+      ctx.restore();
+
+      ctx.strokeStyle = "rgba(255,255,255,0.65)";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.roundRect(cx - boxW / 2, cy - boxH / 2, boxW, boxH, 28);
+      ctx.stroke();
     }
 
-    // แสดงข้อมูลฉาก/ตัวละครที่ผ่านการตรวจแบบคลีนด้านบน (ไม่ใช้ชื่อแพลตฟอร์ม)
-    if (this.scenes.length > 0) {
-      const activeScene = this.scenes[shotIdx % this.scenes.length];
+    // 3. ตัวละคร 3D สไตล์มินิมอล หมวกกันน็อกสีเหลือง + ชุดหมีสีเทา (จังหวะขยับเป็นบีต)
+    const stepBeat = Math.sin(shotT * Math.PI * 2) * 8;
+    const charX = 235;
+    const charY = 820 + (shotT < 0.7 ? stepBeat : 0);
+
+    // เงาใต้ตัวละคร
+    ctx.fillStyle = "rgba(12, 16, 24, 0.35)";
+    ctx.beginPath();
+    ctx.ellipse(charX, charY + 135, 78, 18, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // ชุดหมีสีเทา
+    ctx.fillStyle = "#6c737f";
+    ctx.beginPath();
+    ctx.roundRect(charX - 42, charY - 25, 84, 130, 18);
+    ctx.fill();
+
+    // หัวเรียบง่าย + หมวกกันน็อกสีเหลือง
+    ctx.fillStyle = "#e6b89c";
+    ctx.beginPath();
+    ctx.arc(charX, charY - 62, 34, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#f5b800";
+    ctx.beginPath();
+    ctx.arc(charX, charY - 70, 38, Math.PI, 0);
+    ctx.lineTo(charX + 48, charY - 68);
+    ctx.lineTo(charX - 48, charY - 68);
+    ctx.closePath();
+    ctx.fill();
+
+    // 4. 2D Badges (ดำ/ขาว/ส้ม) + เส้นชี้ callout สีขาว + จุด + รอยร้าวสีขาวตอน impact
+    const badgeText = (activeScene?.badgeTag || "SIMULATION").toUpperCase().slice(0, 14);
+    ctx.save();
+    ctx.translate(210, 175);
+    ctx.rotate(-0.04);
+    ctx.fillStyle = shotIdx % 2 === 0 ? "#ff6a00" : "#14161a";
+    ctx.beginPath();
+    ctx.roundRect(-130, -28, 260, 56, 12);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "700 26px 'Inter', 'Noto Sans Thai', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(badgeText, 0, 1);
+    ctx.restore();
+
+    // เส้นชี้ callout สีขาว + จุดปลาย
+    ctx.save();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(350, 195);
+    ctx.lineTo(470, 260);
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(470, 260, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // รอยร้าวสีขาวแฉกเมื่อเกิด impact
+    if (isImpact) {
       ctx.save();
-      ctx.fillStyle = "rgba(18, 19, 23, 0.72)";
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 4;
+      const cx = w * 0.56;
+      const cy = h * 0.37;
       ctx.beginPath();
-      ctx.roundRect(64, 90, w - 128, 86, 18);
-      ctx.fill();
-      ctx.fillStyle = "#ffffff";
-      ctx.font = "600 32px 'Noto Sans Thai', sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      const label = `${activeScene.character || "ฉาก"} • ${activeScene.setting || ""}`.slice(0, 42);
-      ctx.fillText(label, w / 2, 133);
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx - 48, cy - 34);
+      ctx.lineTo(cx - 82, cy - 18);
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + 56, cy - 28);
+      ctx.lineTo(cx + 90, cy - 55);
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + 24, cy + 52);
+      ctx.stroke();
       ctx.restore();
     }
 
-    // ซับไตเติล 1 บรรทัด ใน Safe Zone สัมพันธ์กับจังหวะเสียงพูด
+    ctx.restore(); // สิ้นสุด shake
+
+    // 5. ซับไตเติล 1 บรรทัด ใน Safe Zone สัมพันธ์กับจังหวะเสียงพูด (ไม่มีชื่อแพลตฟอร์ม)
     const totalDuration =
       this.audioEl.duration && isFinite(this.audioEl.duration) && this.audioEl.duration > 1
         ? this.audioEl.duration
