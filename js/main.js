@@ -1,349 +1,439 @@
 import { Store } from "./store.js";
 import {
-  discoverAvailableModels,
-  fetchProductSummary,
-  fileToInlinePart,
-  generateGroundedScript,
-  buildAndCritiqueScenes,
-  generateVoiceTrack,
-  chunkIntoSingleLines
+  listModelsForKey,
+  runPrompt2ASources,
+  runPrompt2BPlan,
+  runPrompt4Review,
+  synthesizeSceneVoice
 } from "./gemini-client.js";
-import { AffiliateVideoRenderer } from "./renderer.js";
+import { StudioRenderer, buildSingleLineSegmentsForScene } from "./renderer.js";
 
 const el = {
   btnTheme: document.getElementById("btnTheme"),
-  btnOpenSettings: document.getElementById("btnOpenSettings"),
-  btnCloseSettings: document.getElementById("btnCloseSettings"),
-  settingsDrawer: document.getElementById("settingsDrawer"),
+  apiCounterBadge: document.getElementById("apiCounterBadge"),
+  btnOpenStep0: document.getElementById("btnOpenStep0"),
+  btnCloseStep0: document.getElementById("btnCloseStep0"),
+  step0Drawer: document.getElementById("step0Drawer"),
   inputApiKey: document.getElementById("inputApiKey"),
-  selectVoice: document.getElementById("selectVoice"),
   selectTextModel: document.getElementById("selectTextModel"),
-  btnSaveSettings: document.getElementById("btnSaveSettings"),
-  modelDiscoveryNote: document.getElementById("modelDiscoveryNote"),
-  apiStatusPill: document.getElementById("apiStatusPill"),
-  apiStatusText: document.getElementById("apiStatusText"),
+  selectImageModel: document.getElementById("selectImageModel"),
+  selectVoiceModel: document.getElementById("selectVoiceModel"),
+  selectVoice: document.getElementById("selectVoice"),
+  inputQuotaWarn: document.getElementById("inputQuotaWarn"),
+  btnSaveStep0: document.getElementById("btnSaveStep0"),
+  btnTestExport: document.getElementById("btnTestExport"),
+  btnClearKey: document.getElementById("btnClearKey"),
+  step0Status: document.getElementById("step0Status"),
   countdownBox: document.getElementById("countdownBox"),
-  countdownLabel: document.getElementById("countdownLabel"),
-  countdownMeta: document.getElementById("countdownMeta"),
+  countdownTitle: document.getElementById("countdownTitle"),
+  countdownPct: document.getElementById("countdownPct"),
   countdownBar: document.getElementById("countdownBar"),
-  inputProduct: document.getElementById("inputProduct"),
-  inputTopicContext: document.getElementById("inputTopicContext"),
-  inputFiles: document.getElementById("inputFiles"),
-  fileCounter: document.getElementById("fileCounter"),
-  assetStrip: document.getElementById("assetStrip"),
-  btnGenScript: document.getElementById("btnGenScript"),
-  btnApproveScript: document.getElementById("btnApproveScript"),
-  editorScript: document.getElementById("editorScript"),
-  sourcesBox: document.getElementById("sourcesBox"),
-  sourcesList: document.getElementById("sourcesList"),
-  btnBuildScenes: document.getElementById("btnBuildScenes"),
-  criticReport: document.getElementById("criticReport"),
-  sceneCards: document.getElementById("sceneCards"),
-  btnAssembleVoiceVideo: document.getElementById("btnAssembleVoiceVideo"),
-  liveFeedback: document.getElementById("liveFeedback"),
-  btnSafeZone: document.getElementById("btnSafeZone"),
-  safeOverlay: document.getElementById("safeOverlay"),
-  stageCanvas: document.getElementById("stageCanvas"),
-  audioPlayer: document.getElementById("audioPlayer"),
-  btnPreview: document.getElementById("btnPreview"),
-  btnDownload: document.getElementById("btnDownload")
+  inputProductText: document.getElementById("inputProductText"),
+  inputTopic: document.getElementById("inputTopic"),
+  inputVerifiedFacts: document.getElementById("inputVerifiedFacts"),
+  factsWarning: document.getElementById("factsWarning"),
+  inputProductImage: document.getElementById("inputProductImage"),
+  productImageName: document.getElementById("productImageName"),
+  btnRunStep2: document.getElementById("btnRunStep2"),
+  btnApprovePlan: document.getElementById("btnApprovePlan"),
+  planMeta: document.getElementById("planMeta"),
+  editorVoiceover: document.getElementById("editorVoiceover"),
+  scenesEditorList: document.getElementById("scenesEditorList"),
+  sourcesPanel: document.getElementById("sourcesPanel"),
+  btnRunStep3: document.getElementById("btnRunStep3"),
+  btnRunStep4: document.getElementById("btnRunStep4"),
+  btnApplyPatch: document.getElementById("btnApplyPatch"),
+  reviewBox: document.getElementById("reviewBox"),
+  btnRunStep5: document.getElementById("btnRunStep5"),
+  statusBanner: document.getElementById("statusBanner"),
+  btnToggleSafe: document.getElementById("btnToggleSafe"),
+  safeZoneBox: document.getElementById("safeZoneBox"),
+  renderCanvas: document.getElementById("renderCanvas"),
+  previewAudio: document.getElementById("previewAudio"),
+  btnPlayClip: document.getElementById("btnPlayClip"),
+  btnExportClip: document.getElementById("btnExportClip")
 };
 
-let uploadedFiles = [];
-let productSummary = { text: "", imageUrls: [] };
-let approvedScriptText = "";
-let builtScenes = [];
-let syncedCaptions = [];
+let apiCallsCount = 0;
+let reviewRoundsUsed = 0;
 let countdownTimer = null;
-const renderer = new AffiliateVideoRenderer(el.stageCanvas, el.audioPlayer);
+const renderer = new StudioRenderer(el.renderCanvas, el.previewAudio);
 
-/**
- * แถบสถานะเปอร์เซ็นต์แบบ Countdown: เริ่ม 100% -> 0% ตามเวลาโดยประมาณของแต่ละขั้น
- * และเมื่อขั้นนั้นเสร็จจริงจะปรับลง 0% ทันที
- */
-function startCountdown(label, estimatedSec = 8) {
-  stopCountdown();
-  el.countdownBox.classList.remove("hidden");
-  el.countdownLabel.textContent = label;
-  const startPerf = performance.now();
-  const totalMs = Math.max(1000, estimatedSec * 1000);
+let project = Store.loadProject() || {
+  inputs: { product_text: "", product_image: "", topic: "", verified_facts: "" },
+  sources: [],
+  plan: null,
+  images: {},
+  review: null,
+  audio: {},
+  subtitles: [],
+  meta: { api_calls: 0, model_used: "" }
+};
 
-  const update = () => {
-    const elapsedMs = performance.now() - startPerf;
-    const ratioLeft = Math.max(0, 1 - elapsedMs / totalMs);
-    const pctLeft = Math.round(ratioLeft * 100);
-    const secLeft = Math.max(0, (totalMs - elapsedMs) / 1000).toFixed(1);
-
-    el.countdownBar.style.width = `${pctLeft}%`;
-    el.countdownMeta.textContent = `เหลือ ${pctLeft}% (~${secLeft}s)`;
-  };
-
-  update();
-  countdownTimer = setInterval(update, 100);
+function trackApiCall() {
+  apiCallsCount += 1;
+  project.meta.api_calls = apiCallsCount;
+  el.apiCounterBadge.textContent = `API: ${apiCallsCount} ครั้ง`;
+  const limit = Store.getQuotaWarn();
+  if (apiCallsCount === limit) {
+    el.statusBanner.textContent = `แจ้งเตือนโควตา: เรียก API ครบ ${limit} ครั้งในรอบนี้แล้ว`;
+  }
 }
 
-function finishCountdown(doneText = "เสร็จสิ้นขั้นตอนนี้แล้ว") {
-  if (countdownTimer) {
-    clearInterval(countdownTimer);
-    countdownTimer = null;
-  }
-  el.countdownLabel.textContent = doneText;
+function startCountdown(title, estSec = 8) {
+  stopCountdown();
+  el.countdownBox.classList.remove("hidden");
+  el.countdownTitle.textContent = title;
+  const t0 = performance.now();
+  const durMs = Math.max(1000, estSec * 1000);
+  const upd = () => {
+    const rem = Math.max(0, 1 - (performance.now() - t0) / durMs);
+    const pct = Math.round(rem * 100);
+    el.countdownPct.textContent = `${pct}%`;
+    el.countdownBar.style.width = `${pct}%`;
+  };
+  upd();
+  countdownTimer = setInterval(upd, 100);
+}
+
+function finishCountdown(label = "เสร็จสิ้น") {
+  stopCountdown();
+  el.countdownTitle.textContent = label;
+  el.countdownPct.textContent = "0%";
   el.countdownBar.style.width = "0%";
-  el.countdownMeta.textContent = "เหลือ 0%";
 }
 
 function stopCountdown() {
-  if (countdownTimer) {
-    clearInterval(countdownTimer);
-    countdownTimer = null;
-  }
+  if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
 }
 
-async function bootstrap() {
+function updateFactsWarning() {
+  const hasFacts = Boolean(el.inputVerifiedFacts.value.trim());
+  el.factsWarning.classList.toggle("hidden", hasFacts);
+}
+
+function renderScenesList() {
+  const scenes = project.plan?.scenes || [];
+  el.scenesEditorList.innerHTML = scenes
+    .map((sc) => `<div class="scene-row"><strong>ฉาก ${sc.id} (${sc.duration_sec || 3}s)</strong> [${sc.product_role || "hidden"}]: ${esc(sc.voiceover || "")}</div>`)
+    .join("");
+}
+
+function bootstrap() {
   Store.setTheme(Store.getTheme());
   el.inputApiKey.value = Store.getApiKey();
   el.selectVoice.value = Store.getVoice();
+  el.inputQuotaWarn.value = Store.getQuotaWarn();
+  el.inputProductText.value = project.inputs.product_text || "";
+  el.inputTopic.value = project.inputs.topic || "";
+  el.inputVerifiedFacts.value = project.inputs.verified_facts || "";
+  updateFactsWarning();
   renderer.renderAt(0);
-
-  if (Store.getApiKey()) {
-    await verifyAndPopulateModels(Store.getApiKey(), true);
-  }
-}
-
-async function verifyAndPopulateModels(apiKey, silent = false) {
-  try {
-    const { textModels, ttsModels } = await discoverAvailableModels(apiKey);
-    el.selectTextModel.innerHTML = `<option value="auto">เลือกอัตโนมัติ (${textModels[0] || "พร้อมใช้"})</option>`;
-    for (const m of textModels) {
-      const opt = document.createElement("option");
-      opt.value = m;
-      opt.textContent = m;
-      el.selectTextModel.appendChild(opt);
-    }
-    const saved = Store.getTextModel();
-    if (textModels.includes(saved)) el.selectTextModel.value = saved;
-
-    el.apiStatusPill.classList.remove("offline");
-    el.apiStatusPill.classList.add("online");
-    el.apiStatusText.textContent = `เชื่อมต่อแล้ว (${textModels.length} โมเดล)`;
-    el.modelDiscoveryNote.textContent = `ข้อความ ${textModels.length} รุ่น | เสียง ${ttsModels.length} รุ่น`;
-    if (!silent) el.liveFeedback.textContent = "เชื่อมต่อ Google AI Studio สำเร็จ";
-  } catch (err) {
-    el.apiStatusPill.classList.remove("online");
-    el.apiStatusPill.classList.add("offline");
-    el.apiStatusText.textContent = "คีย์มีปัญหา";
-    el.modelDiscoveryNote.textContent = err.message;
-  }
 }
 
 el.btnTheme.addEventListener("click", () => {
   Store.setTheme(Store.getTheme() === "light" ? "dark" : "light");
 });
 
-el.btnOpenSettings.addEventListener("click", () => el.settingsDrawer.classList.remove("hidden"));
-el.btnCloseSettings.addEventListener("click", () => el.settingsDrawer.classList.add("hidden"));
+el.btnOpenStep0.addEventListener("click", () => el.step0Drawer.classList.remove("hidden"));
+el.btnCloseStep0.addEventListener("click", () => el.step0Drawer.classList.add("hidden"));
 
-el.btnSaveSettings.addEventListener("click", async () => {
+el.btnClearKey.addEventListener("click", () => {
+  Store.clearApiKey();
+  el.inputApiKey.value = "";
+  el.step0Status.textContent = "ล้าง API Key ออกจากเครื่องแล้ว";
+});
+
+el.btnTestExport.addEventListener("click", async () => {
+  const webmOk = typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("video/webm");
+  const mp4Ok = typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported("video/mp4");
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") await ctx.resume();
+    }
+    el.step0Status.textContent = `Codec: WebM=${webmOk ? "รองรับ" : "ไม่รองรับ"}, MP4=${mp4Ok ? "รองรับ" : "ไม่รองรับ"} | AudioContext พร้อมใช้งาน`;
+  } catch (e) {
+    el.step0Status.textContent = `ทดสอบเสียง: ${e.message}`;
+  }
+});
+
+el.btnSaveStep0.addEventListener("click", async () => {
   const key = el.inputApiKey.value.trim();
   Store.setApiKey(key);
   Store.setVoice(el.selectVoice.value);
-  Store.setTextModel(el.selectTextModel.value);
-  if (!key) return;
-  el.btnSaveSettings.disabled = true;
-  await verifyAndPopulateModels(key, false);
-  el.btnSaveSettings.disabled = false;
-  el.settingsDrawer.classList.add("hidden");
-});
-
-el.inputFiles.addEventListener("change", () => {
-  uploadedFiles = Array.from(el.inputFiles.files || []);
-  el.fileCounter.textContent = `${uploadedFiles.length} รูป`;
-  el.assetStrip.innerHTML = uploadedFiles.map((f) => `<span class="asset-tag">${escapeHtml(f.name)}</span>`).join("");
-  renderer.loadMedia(uploadedFiles, syncedCaptions, productSummary.imageUrls, builtScenes);
-});
-
-el.editorScript.addEventListener("input", () => {
-  approvedScriptText = "";
-  el.btnApproveScript.classList.remove("approved");
-  el.btnApproveScript.textContent = "รับสคริปต์นี้เพื่อไปต่อ";
-  el.btnBuildScenes.disabled = true;
-});
-
-// ขั้นที่ 2: คิด/เจนสคริปต์จากข้อมูลจริงหลายแหล่ง
-el.btnGenScript.addEventListener("click", async () => {
-  const apiKey = Store.getApiKey();
-  if (!apiKey) {
-    el.settingsDrawer.classList.remove("hidden");
-    el.liveFeedback.textContent = "กรุณาใส่ Google AI Studio API Key ก่อนครับ";
-    return;
-  }
-
-  el.btnGenScript.disabled = true;
-  startCountdown("ขั้นที่ 1–2: อ่านสินค้า + ค้นข้อมูลปัจจุบันหลายแหล่ง + แต่งสคริปต์", 9);
-  el.liveFeedback.textContent = "กำลังอ่านข้อมูล/รูปสินค้า และค้นหาข้อมูลปัจจุบันจากหลายแหล่ง...";
+  Store.setQuotaWarn(el.inputQuotaWarn.value);
+  if (!key) { el.step0Status.textContent = "กรุณากรอก API Key ก่อน"; return; }
 
   try {
-    productSummary = await fetchProductSummary(el.inputProduct.value.trim() || "สินค้าที่แนบ");
-    const imageParts = await Promise.all(uploadedFiles.slice(0, 2).map(fileToInlinePart));
+    const { textModels, imageModels, voiceModels } = await listModelsForKey(key, trackApiCall);
+    el.selectTextModel.innerHTML = `<option value="auto">เลือกอัตโนมัติ</option>` + textModels.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    el.selectImageModel.innerHTML = `<option value="none">ใช้ Canvas เรนเดอร์ฉาก</option>` + imageModels.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    el.selectVoiceModel.innerHTML = `<option value="auto">เลือกอัตโนมัติ</option>` + voiceModels.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+    Store.setTextModel(el.selectTextModel.value);
+    Store.setImageModel(el.selectImageModel.value);
+    Store.setVoiceModel(el.selectVoiceModel.value);
+    el.step0Status.textContent = `พบโมเดลข้อความ ${textModels.length} | ภาพ ${imageModels.length} | เสียง ${voiceModels.length}`;
+  } catch (e) {
+    el.step0Status.textContent = e.message;
+  }
+});
 
-    const res = await generateGroundedScript({
+el.inputVerifiedFacts.addEventListener("input", updateFactsWarning);
+
+el.inputProductImage.addEventListener("change", () => {
+  const f = el.inputProductImage.files?.[0];
+  if (!f) return;
+  el.productImageName.textContent = `ไฟล์: ${f.name}`;
+  project.inputs.product_image = f.name;
+  renderer.setProductImage(f);
+});
+
+// ขั้นที่ 2: หาข้อมูลพร้อมแหล่ง (2A) และแต่งแผนเรื่อง (2B)
+el.btnRunStep2.addEventListener("click", async () => {
+  const apiKey = Store.getApiKey();
+  if (!apiKey) { el.step0Drawer.classList.remove("hidden"); return; }
+
+  project.inputs.product_text = el.inputProductText.value.trim();
+  project.inputs.topic = el.inputTopic.value.trim();
+  project.inputs.verified_facts = el.inputVerifiedFacts.value.trim();
+  reviewRoundsUsed = 0;
+
+  el.btnRunStep2.disabled = true;
+  startCountdown("ขั้นที่ 2: ค้นหาแหล่งอ้างอิง & แต่งแผนเรื่อง", 10);
+
+  try {
+    const r2a = await runPrompt2ASources({
       apiKey,
-      productInfo: productSummary.text,
-      topicContext: el.inputTopicContext.value.trim(),
+      topic: project.inputs.topic,
+      productSummary: project.inputs.product_text,
       preferredModel: Store.getTextModel(),
-      imageParts
+      onApiCall: trackApiCall
+    });
+    project.sources = r2a.facts;
+
+    const r2b = await runPrompt2BPlan({
+      apiKey,
+      verifiedFacts: project.inputs.verified_facts,
+      topic: project.inputs.topic,
+      sourcesJson: project.sources,
+      preferredModel: Store.getTextModel(),
+      onApiCall: trackApiCall
     });
 
-    el.editorScript.value = res.script;
-    el.btnApproveScript.disabled = false;
-    el.btnApproveScript.classList.remove("approved");
-    el.btnApproveScript.textContent = "รับสคริปต์นี้เพื่อไปต่อ";
-    el.btnBuildScenes.disabled = true;
+    project.plan = r2b.plan;
+    project.meta.model_used = r2b.modelUsed;
+    const allVo = (r2b.plan.scenes || []).map((s) => s.voiceover).filter(Boolean).join(" ");
+    el.editorVoiceover.value = allVo;
 
-    if (res.sources && res.sources.length > 0) {
-      el.sourcesBox.classList.remove("hidden");
-      el.sourcesList.innerHTML = res.sources
-        .slice(0, 5)
-        .map((s) => `<li><a href="${escapeHtml(s.uri)}" target="_blank" rel="noopener">${escapeHtml(s.title)}</a></li>`)
-        .join("");
-    } else {
-      el.sourcesBox.classList.add("hidden");
+    el.planMeta.classList.remove("hidden");
+    el.planMeta.innerHTML = `<strong>แกนเรื่อง ${esc(r2b.plan.arc)}:</strong> ${esc(r2b.plan.reason || "")}<br/><strong>Style Bible:</strong> ${esc(r2b.plan.style_bible?.character || "")} | ${esc(r2b.plan.style_bible?.lighting || "")}`;
+
+    renderScenesList();
+    if (project.sources.length) {
+      el.sourcesPanel.classList.remove("hidden");
+      el.sourcesPanel.innerHTML = project.sources.map((s) => `<div>• ${esc(s.claim)} (${esc(s.source)})</div>`).join("");
     }
 
-    renderer.loadMedia(uploadedFiles, chunkIntoSingleLines(res.script), productSummary.imageUrls, []);
-    finishCountdown("เจนสคริปต์เสร็จแล้ว — รอคุณกดรับสคริปต์");
-    el.liveFeedback.textContent = `เจนสคริปต์แล้ว (${res.factCheckSummary}) — ตรวจหรือแก้ข้อความ แล้วกด "รับสคริปต์นี้เพื่อไปต่อ"`;
-  } catch (err) {
+    el.btnApprovePlan.disabled = false;
+    finishCountdown("สร้างแผนเสร็จ — ตรวจ/แก้แล้วกด 'รับแผน'");
+    el.statusBanner.textContent = "ขั้นที่ 2 สำเร็จ — ตรวจสอบแล้วกด 'รับแผน' เพื่อปลดล็อกขั้นที่ 3";
+  } catch (e) {
     stopCountdown();
-    el.liveFeedback.textContent = `เกิดข้อผิดพลาด: ${err.message}`;
+    el.statusBanner.textContent = e.message;
   } finally {
-    el.btnGenScript.disabled = false;
+    el.btnRunStep2.disabled = false;
   }
 });
 
-// กดรับสคริปต์เพื่อปลดล็อกขั้นสร้างฉากและตัวละคร
-el.btnApproveScript.addEventListener("click", () => {
-  const txt = el.editorScript.value.trim();
-  if (!txt) return;
-  approvedScriptText = txt;
-  el.btnApproveScript.classList.add("approved");
-  el.btnApproveScript.textContent = "รับสคริปต์แล้ว ✓";
-  el.btnBuildScenes.disabled = false;
-  finishCountdown("รับสคริปต์เรียบร้อย");
-  el.liveFeedback.textContent = "รับสคริปต์เรียบร้อย — กดปุ่มสร้างฉาก & ตัวละคร + ผสานสินค้า + AI ตรวจแก้ ได้เลย";
+// รับแผนและบันทึกลง localStorage
+el.btnApprovePlan.addEventListener("click", () => {
+  if (!project.plan) return;
+  const editedLines = el.editorVoiceover.value.split(/\s+/).filter(Boolean);
+  if (editedLines.length && Array.isArray(project.plan.scenes) && project.plan.scenes.length) {
+    const chunkSize = Math.ceil(editedLines.length / project.plan.scenes.length);
+    project.plan.scenes.forEach((sc, i) => {
+      const part = editedLines.slice(i * chunkSize, (i + 1) * chunkSize).join(" ");
+      if (part) sc.voiceover = part;
+    });
+  }
+  Store.saveProject(project);
+  el.btnApprovePlan.classList.add("active-ok");
+  el.btnApprovePlan.textContent = "รับแผนแล้ว ✓";
+  el.btnRunStep3.disabled = false;
+  el.statusBanner.textContent = "รับแผนเรียบร้อย — กด 'สร้างภาพทุกฉาก'";
 });
 
-// ขั้นที่ 3–5: สร้างฉาก/ตัวละคร + ผสานสินค้า + AI วิจารณ์ แก้ และวิเคราะห์ซ้ำจนผ่าน
-el.btnBuildScenes.addEventListener("click", async () => {
-  if (!approvedScriptText) return;
+// ขั้นที่ 3: สร้างภาพฉาก
+el.btnRunStep3.addEventListener("click", () => {
+  if (!project.plan?.scenes?.length) return;
+  startCountdown("ขั้นที่ 3: เตรียมภาพฉากตาม style_bible", 4);
+  let cursor = 0;
+  const timeline = project.plan.scenes.map((sc) => {
+    const dur = Number(sc.duration_sec) || 4;
+    const item = { ...sc, start: cursor, end: cursor + dur };
+    cursor += dur;
+    return item;
+  });
+  const subs = timeline.flatMap((s) => buildSingleLineSegmentsForScene(s.voiceover, s.start, s.end - s.start));
+  renderer.setPlanAndTimeline(project.plan, timeline, subs);
+  Store.saveProject(project);
+  el.btnRunStep4.disabled = false;
+  el.btnRunStep5.disabled = false;
+  finishCountdown("สร้างภาพฉากเสร็จแล้ว");
+  el.statusBanner.textContent = "ขั้นที่ 3 สำเร็จ — กด 'AI ตรวจ & เสนอแพตช์' หรือไป 'สร้างเสียง & ซิงค์ซับ 1 บรรทัด'";
+});
+
+// ขั้นที่ 4: AI วิจารณ์และเสนอแพตช์ (จำกัดไม่เกิน 1 รอบแก้)
+el.btnRunStep4.addEventListener("click", async () => {
   const apiKey = Store.getApiKey();
-  el.btnBuildScenes.disabled = true;
-  startCountdown("ขั้นที่ 3–5: สร้างฉาก/ตัวละคร + ผสานสินค้า + AI ตรวจแก้ซ้ำ", 8);
-  el.liveFeedback.textContent = "กำลังสร้างฉาก ตัวละคร ผสานรูปสินค้า และให้ AI วิจารณ์แก้ซ้ำจนผ่าน...";
+  if (!apiKey || !project.plan) return;
+  el.btnRunStep4.disabled = true;
+  startCountdown("ขั้นที่ 4: AI ตรวจแผนและเสนอแพตช์", 7);
 
   try {
-    const imageParts = await Promise.all(uploadedFiles.slice(0, 2).map(fileToInlinePart));
-    const result = await buildAndCritiqueScenes({
+    const res = await runPrompt4Review({
       apiKey,
-      approvedScript: approvedScriptText,
-      productInfo: productSummary.text,
-      hasProductImages: uploadedFiles.length > 0 || productSummary.imageUrls.length > 0,
+      verifiedFacts: project.inputs.verified_facts,
+      sourcesJson: project.sources,
+      planJson: project.plan,
       preferredModel: Store.getTextModel(),
-      imageParts
+      onApiCall: trackApiCall
     });
+    project.review = res.review;
+    el.reviewBox.classList.remove("hidden");
+    el.reviewBox.innerHTML = `<strong>ผลตรวจ: ${esc(res.review.verdict)}</strong> | ปัญหาพบ ${res.review.issues.length} จุด | แพตช์ ${res.review.patch.length} จุด<br/>` +
+      res.review.issues.map((it) => `• [ฉาก ${it.scene_id} | ${esc(it.severity)}] ${esc(it.detail)} → ${esc(it.fix)}`).join("<br/>");
 
-    builtScenes = result.scenes;
-    syncedCaptions = result.singleLineCaptions;
-
-    el.criticReport.classList.remove("hidden");
-    el.criticReport.innerHTML = `<strong>ผลตรวจและแก้ซ้ำของ AI (ผ่าน: ${result.passedCritic ? "ใช่" : "กำลังปรับ"})</strong><br/>${escapeHtml(result.criticLog)}`;
-
-    el.sceneCards.innerHTML = builtScenes
-      .map(
-        (sc) => `<div class="scene-item">
-          <strong>ฉาก ${sc.sceneNo}:</strong> ${escapeHtml(sc.character || "")} — ${escapeHtml(sc.setting || "")}<br/>
-          <span>ผสานสินค้า: ${escapeHtml(sc.productIntegration || "")}</span>
-        </div>`
-      )
-      .join("");
-
-    renderer.loadMedia(uploadedFiles, syncedCaptions, productSummary.imageUrls, builtScenes);
-    el.btnAssembleVoiceVideo.disabled = false;
-    finishCountdown("ฉากและตัวละครผ่านการตรวจเรียบร้อย");
-    el.liveFeedback.textContent = "ฉากและตัวละครผ่านการตรวจและผสานสินค้าแล้ว — กดพากย์เสียง & ซิงค์ซับเข้ากับฉาก";
-  } catch (err) {
+    el.btnApplyPatch.disabled = res.review.patch.length === 0 || reviewRoundsUsed >= 1;
+    Store.saveProject(project);
+    finishCountdown("ตรวจแผนเสร็จแล้ว");
+  } catch (e) {
     stopCountdown();
-    el.liveFeedback.textContent = `เกิดข้อผิดพลาด: ${err.message}`;
+    el.statusBanner.textContent = e.message;
   } finally {
-    el.btnBuildScenes.disabled = false;
+    el.btnRunStep4.disabled = false;
   }
 });
 
-// ขั้นที่ 6: พากย์เสียงซิงค์ซับเข้ากับฉาก
-el.btnAssembleVoiceVideo.addEventListener("click", async () => {
-  if (!approvedScriptText) return;
-  const apiKey = Store.getApiKey();
-  el.btnAssembleVoiceVideo.disabled = true;
-  startCountdown("ขั้นที่ 6: พากย์เสียงและซิงค์ซับไตเติล 1 บรรทัด", 7);
-  el.liveFeedback.textContent = "กำลังพากย์เสียงและซิงค์ซับไตเติลบรรทัดเดียวเข้ากับจังหวะเสียง...";
+// ใช้แพตช์และตรวจซ้ำได้สูงสุด 1 รอบ
+el.btnApplyPatch.addEventListener("click", async () => {
+  if (!project.review?.patch?.length || reviewRoundsUsed >= 1) return;
+  reviewRoundsUsed += 1;
+  el.btnApplyPatch.disabled = true;
+  startCountdown("กำลังใช้แพตช์และตรวจซ้ำ (รอบที่ 1/1)", 7);
+
+  for (const p of project.review.patch) {
+    const target = (project.plan.scenes || []).find((s) => Number(s.id) === Number(p.scene_id));
+    if (target && p.field) target[p.field] = p.new_value;
+  }
+  renderScenesList();
 
   try {
-    const voiceRes = await generateVoiceTrack({
+    const recheck = await runPrompt4Review({
+      apiKey: Store.getApiKey(),
+      verifiedFacts: project.inputs.verified_facts,
+      sourcesJson: project.sources,
+      planJson: project.plan,
+      preferredModel: Store.getTextModel(),
+      onApiCall: trackApiCall
+    });
+    project.review = recheck.review;
+    el.reviewBox.innerHTML += `<br/><strong>ตรวจซ้ำ:</strong> ${esc(recheck.review.verdict)} (เหลือปัญหา ${recheck.review.issues.length} จุด)`;
+    Store.saveProject(project);
+    finishCountdown("ใช้แพตช์และตรวจซ้ำครบแล้ว");
+  } catch (e) {
+    stopCountdown();
+    el.statusBanner.textContent = e.message;
+  }
+});
+
+// ขั้นที่ 5: พากย์เสียง ซิงค์ซับ 1 บรรทัด
+el.btnRunStep5.addEventListener("click", async () => {
+  const apiKey = Store.getApiKey();
+  if (!apiKey || !project.plan?.scenes?.length) return;
+  el.btnRunStep5.disabled = true;
+  startCountdown("ขั้นที่ 5: พากย์เสียงและซิงค์ซับ 1 บรรทัด", 9);
+
+  try {
+    const fullText = project.plan.scenes.map((s) => s.voiceover).filter(Boolean).join(" ");
+    const voiceRes = await synthesizeSceneVoice({
       apiKey,
-      script: approvedScriptText,
-      voiceName: Store.getVoice()
+      voiceoverText: fullText,
+      voiceName: Store.getVoice(),
+      voiceModelPref: Store.getVoiceModel(),
+      onApiCall: trackApiCall
     });
 
+    let totalDur = 12;
     if (voiceRes.blob) {
-      el.audioPlayer.src = URL.createObjectURL(voiceRes.blob);
-    } else {
-      el.audioPlayer.removeAttribute("src");
+      const url = URL.createObjectURL(voiceRes.blob);
+      el.previewAudio.src = url;
+      await new Promise((res) => {
+        el.previewAudio.onloadedmetadata = () => {
+          if (isFinite(el.previewAudio.duration) && el.previewAudio.duration > 0) {
+            totalDur = el.previewAudio.duration;
+          }
+          res();
+        };
+        setTimeout(res, 1200);
+      });
     }
 
-    renderer.loadMedia(uploadedFiles, syncedCaptions, productSummary.imageUrls, builtScenes);
+    const totalPlanSec = project.plan.scenes.reduce((a, b) => a + (Number(b.duration_sec) || 3), 0) || 1;
+    let cursor = 0;
+    const timeline = project.plan.scenes.map((sc) => {
+      const share = ((Number(sc.duration_sec) || 3) / totalPlanSec) * totalDur;
+      const item = { ...sc, start: cursor, end: cursor + share };
+      cursor += share;
+      return item;
+    });
+
+    const subs = timeline.flatMap((s) => buildSingleLineSegmentsForScene(s.voiceover, s.start, s.end - s.start));
+    project.subtitles = subs;
+    renderer.setPlanAndTimeline(project.plan, timeline, subs);
+    Store.saveProject(project);
+
     finishCountdown("พากย์เสียงและซิงค์ซับเสร็จแล้ว");
-    el.liveFeedback.textContent = `พร้อมใช้งาน (${voiceRes.sourceLabel}) — กด "เล่นตัวอย่าง" หรือ "ดาวน์โหลดวิดีโอ" ได้เลย`;
-  } catch (err) {
+    el.statusBanner.textContent = `พร้อมส่งออก (${voiceRes.cached ? "ใช้แคชเสียง" : "สร้างเสียงใหม่"}) — กด 'เล่นตัวอย่าง' หรือ 'ส่งออกวิดีโอ'`;
+  } catch (e) {
     stopCountdown();
-    el.liveFeedback.textContent = `เกิดข้อผิดพลาด: ${err.message}`;
+    el.statusBanner.textContent = e.message;
   } finally {
-    el.btnAssembleVoiceVideo.disabled = false;
+    el.btnRunStep5.disabled = false;
   }
 });
 
-el.btnSafeZone.addEventListener("click", () => {
-  const hidden = el.safeOverlay.classList.toggle("hidden");
-  el.btnSafeZone.classList.toggle("active", !hidden);
+el.btnToggleSafe.addEventListener("click", () => {
+  const hidden = el.safeZoneBox.classList.toggle("hidden");
+  el.btnToggleSafe.classList.toggle("active", !hidden);
 });
 
-el.btnPreview.addEventListener("click", () => renderer.play(approvedScriptText || el.editorScript.value));
+el.btnPlayClip.addEventListener("click", () => renderer.play());
 
-el.btnDownload.addEventListener("click", async () => {
-  el.btnDownload.disabled = true;
-  const exportSec =
-    el.audioPlayer.duration && isFinite(el.audioPlayer.duration) && el.audioPlayer.duration > 1
-      ? Math.ceil(el.audioPlayer.duration)
-      : Math.max(10, Math.ceil(syncedCaptions.length * 2.1));
-  startCountdown("กำลังเรนเดอร์ไฟล์วิดีโอ 1080×1920", exportSec);
-  el.liveFeedback.textContent = "กำลังเรนเดอร์ไฟล์วิดีโอ 1080×1920 พร้อมเสียงและซับ 1 บรรทัด...";
+el.btnExportClip.addEventListener("click", async () => {
+  el.btnExportClip.disabled = true;
+  el.statusBanner.textContent = "กำลังเรนเดอร์ — กรุณาอย่าสลับแท็บหรือล็อกจอระหว่างเรนเดอร์";
+  startCountdown("กำลังบันทึกวิดีโอ 1080×1920", 12);
   try {
-    const blob = await renderer.exportBlob();
+    const blob = await renderer.exportVideoBlob();
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `aether-pipeline-${Date.now()}.webm`;
+    a.download = `aether-video-${Date.now()}.webm`;
     a.click();
     finishCountdown("ส่งออกวิดีโอเสร็จสมบูรณ์");
-    el.liveFeedback.textContent = "ดาวน์โหลดวิดีโอสำเร็จแล้ว";
-  } catch (err) {
+    el.statusBanner.textContent = "ดาวน์โหลดวิดีโอเสร็จแล้ว";
+  } catch (e) {
     stopCountdown();
-    el.liveFeedback.textContent = `ส่งออกไม่สำเร็จ: ${err.message}`;
+    el.statusBanner.textContent = e.message;
   } finally {
-    el.btnDownload.disabled = false;
+    el.btnExportClip.disabled = false;
   }
 });
 
-function escapeHtml(text) {
-  return String(text || "")
+function esc(s) {
+  return String(s || "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
