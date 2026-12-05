@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="th" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AETHER Studio — AI Affiliate Video Engine</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/studio.css" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="nav-brand">
+      <div class="logo-mark"></div>
+      <span class="logo-text">AETHER</span>
+      <span class="logo-badge">STUDIO</span>
+    </div>
+
+    <div class="nav-controls">
+      <div id="apiStatusPill" class="status-pill offline">
+        <span class="dot"></span>
+        <span id="apiStatusText">ยังไม่เชื่อมต่อ API</span>
+      </div>
+      <button id="btnOpenSettings" class="btn btn-secondary" type="button">ตั้งค่า API & เสียง</button>
+      <button id="btnTheme" class="btn btn-icon" type="button" title="สลับโหมดสี">◐</button>
+    </div>
+  </header>
+
+  <!-- ลิ้นชักตั้งค่า API Key และทดสอบการเชื่อมต่อ -->
+  <div id="settingsDrawer" class="drawer hidden">
+    <div class="drawer-inner">
+      <div class="drawer-header">
+        <div>
+          <h2>เชื่อมต่อ Google AI Studio</h2>
+          <p>ระบบจะดึงรายชื่อโมเดลที่คีย์ของคุณใช้งานได้จริงโดยอัตโนมัติ (ไม่มีปัญหา 404)</p>
+        </div>
+        <button id="btnCloseSettings" class="btn btn-icon" type="button">✕</button>
+      </div>
+
+      <div class="settings-grid">
+        <div class="input-group">
+          <label for="inputApiKey">Gemini API Key</label>
+          <input id="inputApiKey" type="password" placeholder="AIzaSy..." autocomplete="off" />
+        </div>
+
+        <div class="input-group">
+          <label for="selectVoice">โทนเสียงพากย์ (Gemini 3.8 TTS)</label>
+          <select id="selectVoice">
+            <option value="Aoede">Aoede — หญิง นุ่มนวล เป็นธรรมชาติ</option>
+            <option value="Kore">Kore — หญิง คมชัด กระชับ</option>
+            <option value="Puck">Puck — สดใส มีพลัง</option>
+            <option value="Charon">Charon — ชาย ทุ้ม น่าเชื่อถือ</option>
+            <option value="Fenrir">Fenrir — ชาย หนักแน่น ชัดเจน</option>
+          </select>
+        </div>
+
+        <div class="input-group">
+          <label for="selectTextModel">โมเดลคิดสคริปต์ (ตรวจพบอัตโนมัติ)</label>
+          <select id="selectTextModel">
+            <option value="auto">เลือกอัตโนมัติ (แนะนำ)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="drawer-footer">
+        <span id="modelDiscoveryNote" class="hint-text">วาง API Key แล้วกด "ตรวจสอบและบันทึก"</span>
+        <button id="btnSaveSettings" class="btn btn-primary" type="button">ตรวจสอบและบันทึก</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="workspace">
+    <!-- คอลัมน์ซ้าย: พื้นที่ป้อนงานและควบคุม -->
+    <section class="panel control-panel">
+      <div class="panel-head">
+        <h1>สร้างวิดีโอปักตะกร้า</h1>
+        <p>วางลิงก์หรือสเปกสินค้า ระบบจะคิด วิจารณ์ แก้สคริปต์ พากย์เสียง และตัดต่อให้ครบจบในคลิกเดียว</p>
+      </div>
+
+      <div class="form-block">
+        <label for="inputProduct">1. ลิงก์สินค้า หรือรายละเอียดสินค้า</label>
+        <textarea id="inputProduct" rows="3" placeholder="วางลิงก์ Shopee / TikTok หรือพิมพ์จุดเด่นสินค้า เช่น เครื่องกรองน้ำ RO กรองสารหนูและโลหะหนัก..."></textarea>
+      </div>
+
+      <div class="form-block">
+        <label>2. กลยุทธ์การขาย</label>
+        <div class="segmented-control" id="strategyControl">
+          <button class="seg-btn active" data-strategy="auto" type="button">AI เลือกให้</button>
+          <button class="seg-btn" data-strategy="problem" type="button">แก้ปัญหา / เกาะกระแส</button>
+          <button class="seg-btn" data-strategy="impulse" type="button">ของใช้ซ้ำ / จิปาถะ</button>
+        </div>
+      </div>
+
+      <div class="form-block">
+        <div class="label-row">
+          <label for="inputFiles">3. รูปภาพ หรือวิดีโอสินค้า (ไม่บังคับ)</label>
+          <span id="fileCounter" class="badge-count">0 ไฟล์</span>
+        </div>
+        <label class="upload-dropzone" for="inputFiles">
+          <input id="inputFiles" type="file" accept="image/*,video/*" multiple />
+          <span class="upload-title">แตะเพื่อเลือกรูปหรือคลิปสินค้าจากเครื่อง</span>
+          <span class="upload-sub">รองรับ JPG, PNG, WEBP, MP4 (ระบบจะตัดสลับฉากให้อัตโนมัติ)</span>
+        </label>
+        <div id="assetStrip" class="asset-strip"></div>
+      </div>
+
+      <button id="btnGenerateAll" class="btn btn-primary btn-hero" type="button">
+        <span>สร้างวิดีโออัตโนมัติ</span>
+      </button>
+
+      <!-- แถบสถานะการทำงาน 4 ขั้น -->
+      <div class="stepper" id="pipelineStepper">
+        <div class="step" data-step="1">
+          <span class="step-num">1</span>
+          <span class="step-label">วิเคราะห์สินค้า</span>
+        </div>
+        <div class="step" data-step="2">
+          <span class="step-num">2</span>
+          <span class="step-label">แต่ง & วิจารณ์แก้เอง</span>
+        </div>
+        <div class="step" data-step="3">
+          <span class="step-num">3</span>
+          <span class="step-label">พากย์เสียง AI</span>
+        </div>
+        <div class="step" data-step="4">
+          <span class="step-num">4</span>
+          <span class="step-label">พร้อมส่งออก</span>
+        </div>
+      </div>
+
+      <div id="liveFeedback" class="feedback-banner">
+        พร้อมเริ่มงาน — กรอก API Key ด้านบนแล้ววางข้อมูลสินค้าได้เลย
+      </div>
+
+      <!-- ส่วนตรวจดูสคริปต์และซับไตเติล 1 บรรทัด -->
+      <div class="script-box">
+        <div class="label-row">
+          <label for="editorScript">บทพูดที่ AI วิจารณ์และปรับแก้แล้ว (แก้ไขได้ทันที)</label>
+          <span id="critiqueTag" class="critique-pill hidden">ผ่านการตรวจแล้ว</span>
+        </div>
+        <textarea id="editorScript" rows="3" placeholder="สคริปต์ที่ผ่านการตรวจสอบความสมเหตุสมผลและกฎแพลตฟอร์มจะปรากฏที่นี่..."></textarea>
+        <div id="subtitleChips" class="chips-wrap"></div>
+      </div>
+    </section>
+
+    <!-- คอลัมน์ขวา: จอพรีวิวแนวตั้ง 9:16 -->
+    <section class="panel stage-panel">
+      <div class="stage-toolbar">
+        <span class="stage-title">พรีวิว 1080 × 1920</span>
+        <button id="btnSafeZone" class="btn btn-chip active" type="button">กรอบ Safe Zone</button>
+      </div>
+
+      <div class="device-mockup">
+        <canvas id="stageCanvas" width="1080" height="1920"></canvas>
+        <div id="safeOverlay" class="safe-overlay">
+          <div class="safe-box">พื้นที่ซับ 1 บรรทัด (ไม่บังปุ่มตะกร้าและเมนูขวา)</div>
+        </div>
+      </div>
+
+      <audio id="audioPlayer" controls class="modern-audio"></audio>
+
+      <div class="stage-actions">
+        <button id="btnPreview" class="btn btn-secondary" type="button">เล่นตัวอย่าง</button>
+        <button id="btnDownload" class="btn btn-primary" type="button">ดาวน์โหลดวิดีโอ</button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
