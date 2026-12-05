@@ -1,8 +1,8 @@
 const STORAGE_KEYS = {
-  THEME: "aether_v2_theme",
-  API_KEY: "aether_v2_api_key",
-  VOICE: "aether_v2_voice",
-  TEXT_MODEL: "aether_v2_text_model"
+  THEME: "aether_v3_theme",
+  API_KEY: "aether_v3_api_key",
+  VOICE: "aether_v3_voice",
+  TEXT_MODEL: "aether_v3_text_model"
 };
 
 const audioMemoryCache = new Map();
