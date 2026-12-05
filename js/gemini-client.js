@@ -110,7 +110,13 @@ export async function createScriptSinglePass({
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
       lastErrorMsg = `${candidate} (${res.status}): ${errBody.slice(0, 90)}`;
-      if (res.status === 404 || res.status === 400 || res.status === 429) {
+      if (
+        res.status === 404 ||
+        res.status === 400 ||
+        res.status === 429 ||
+        res.status === 500 ||
+        res.status === 503
+      ) {
         continue;
       }
       throw new Error(`สร้างสคริปต์ไม่สำเร็จ ${lastErrorMsg}`);
@@ -232,6 +238,12 @@ function pickPrioritizedModels(models) {
       }
     }
   }
+  // ให้โมเดลตระกูล gemini อื่นๆ มาก่อน gemma ที่มักคิวแน่นหรือตอบช้า
+  for (const m of models) {
+    if (m.startsWith("gemini-") && !result.includes(m)) {
+      result.push(m);
+    }
+  }
   for (const m of models) {
     if (!result.includes(m)) result.push(m);
   }
@@ -289,7 +301,11 @@ function pcm16ToWav(base64Data, sampleRate) {
   const buf = new ArrayBuffer(44 + len);
   const view = new DataView(buf);
 
-  writeAscii(view, 0, "RIFF");
+  const putStr = (offset, s) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  putStr(0, "RIFF");
   view.setUint32(4, 36 + len, true);
   writeAscii(view, 8, "WAVE");
   writeAscii(view, 12, "fmt ");
