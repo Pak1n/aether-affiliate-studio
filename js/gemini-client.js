@@ -33,24 +33,70 @@ export async function discoverAvailableModels(apiKey) {
 
 export async function fetchProductSummary(rawInput) {
   const clean = rawInput.trim();
-  if (!/^https?:\/\//i.test(clean)) return clean;
+  if (!/^https?:\/\//i.test(clean)) return { text: clean, imageUrls: [] };
 
   try {
     const readerUrl = `https://r.jina.ai/http://${clean.replace(/^https?:\/\//i, "")}`;
-    const res = await fetch(readerUrl, { signal: AbortSignal.timeout(6000) });
-    if (!res.ok) return clean;
-    const text = await res.text();
-    return `${clean}\nข้อมูลสินค้าจากหน้าเว็บ: ${text.slice(0, 1000)}`;
+    const res = await fetch(readerUrl, { signal: AbortSignal.timeout(7000) });
+    if (!res.ok) return { text: clean, imageUrls: [] };
+    const body = await res.text();
+
+    const foundUrls = [];
+    const mdMatches = [...body.matchAll(/!\[[^\]]*\]\(((?:https?:)?\/\/[^\s)]+)\)/gi)];
+    for (const m of mdMatches) {
+      const normalized = normalizeMediaUrl(m[1]);
+      if (normalized && !foundUrls.includes(normalized)) foundUrls.push(normalized);
+    }
+
+    const rawUrlMatches = [
+      ...body.matchAll(/https?:\/\/[^\s"'<>)]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>)]*)?/gi)
+    ];
+    for (const m of rawUrlMatches) {
+      const normalized = normalizeMediaUrl(m[0]);
+      if (normalized && !foundUrls.includes(normalized)) foundUrls.push(normalized);
+    }
+
+    return {
+      text: `${clean}\nรายละเอียดสินค้า: ${body.slice(0, 1200)}`,
+      imageUrls: foundUrls.slice(0, 5)
+    };
   } catch {
-    return clean;
+    return { text: clean, imageUrls: [] };
   }
+}
+
+function normalizeMediaUrl(url) {
+  if (!url) return "";
+  if (url.startsWith("//")) return `https:${url}`;
+  return url;
+}
+
+export async function fileToInlinePart(file) {
+  const base64 = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+
+  return {
+    inlineData: {
+      mimeType: file.type || "image/jpeg",
+      data: base64
+    }
+  };
 }
 
 export async function createScriptSinglePass({
   apiKey,
   productInfo,
   strategy,
-  preferredModel
+  preferredModel,
+  imageParts = []
 }) {
   const { textModels } = await discoverAvailableModels(apiKey);
   if (!textModels.length) {
@@ -67,25 +113,27 @@ export async function createScriptSinglePass({
 
   const strategyRule =
     strategy === "problem"
-      ? "ใช้กลยุทธ์แก้ปัญหา/เกาะกระแสที่มีเหตุผลรองรับ โยงปัญหาจริงเข้ากับวิธีที่สินค้าแก้ได้"
+      ? "เล่าเรื่องจากปัญหาหรือกระแสจริงแบบมีเหตุผล แล้วเชื่อมโยงว่าตัวสินค้าที่เห็นช่วยแก้ปัญหานั้นได้อย่างไร"
       : strategy === "impulse"
-      ? "ใช้กลยุทธ์ของใช้ซ้ำ/จิปาถะ ไม่ต้องเกริ่นยาว เน้นความคุ้ม ความสะดวก หรือความน่าใช้"
-      : "วิเคราะห์เองว่าสินค้านี้เหมาะกับแนวแก้ปัญหา/กระแส หรือแนวของใช้ซ้ำ/จิปาถะ แล้วเลือกแนวที่ขายดีที่สุด";
+      ? "เล่าแบบของใช้ซ้ำหรือของจิปาถะ ไม่ต้องเกริ่นยาว เน้นความคุ้ม ความสะดวก หรือความน่าใช้"
+      : "ดูตัวสินค้าแล้วเลือกเองว่าควรเล่าแบบแก้ปัญหา/กระแส หรือแบบของใช้ซ้ำ/จิปาถะให้เข้ากับของชิ้นนี้ที่สุด";
 
   const prompt = `
-คุณคือนักเขียนสคริปต์และผู้กำกับคลิปปักตะกร้ามืออาชีพ
-สินค้า: ${productInfo}
-กลยุทธ์: ${strategyRule}
-
-ให้ทำงาน 3 ขั้นตอนนี้ให้จบในรอบเดียว:
-1. เขียนบทพูดภาษาไทยกระชับความยาว 10-14 วินาที (ประมาณ 30-45 คำ)
-2. วิจารณ์ร่างแรกเอง (หาคำเวิ่นเว้อ ความไม่สมเหตุสมผล หรือคำเสี่ยงปิดกั้นการขาย) แล้วแก้เป็นฉบับสมบูรณ์
-3. หั่นบทพูดเป็นวลีสั้นๆ สำหรับซับไตเติล "1 บรรทัดต่อท่อน" (ไม่เกิน 16 ตัวอักษรไทยต่อท่อน)
+คุณเป็นคนเล่าเรื่องสายปักตะกร้าที่พูดจาเป็นกันเอง เหมือนนั่งคุยเล่าให้เพื่อนฟัง สนุก ไม่แข็ง ไม่เป็นทางการ ไม่ใช้ศัพท์ขายของแข็งๆ
+ดูข้อมูลและรูปสินค้าที่แนบมา แล้วทำงานให้จบในรอบเดียว:
+1. แต่งบทพูดภาษาไทยสไตล์เล่าเรื่องสนุกๆ เหมือนคุยกันเอง ความยาวประมาณ 10-14 วินาที (ราว 30-45 คำ) อ้างอิงสิ่งที่เห็นจากตัวสินค้าจริง
+2. วิจารณ์ร่างแรกเอง (จุดที่ฟังแล้วเกร็ง เวิ่นเว้อ ไม่สมเหตุสมผล หรือเสี่ยงคำต้องห้ามแพลตฟอร์ม) แล้วแก้ให้ลื่นหูและเป็นธรรมชาติที่สุด
+3. หั่นบทพูดเป็นวลีสั้นๆ สำหรับซับไตเติล "1 บรรทัดต่อท่อน" ตามลำดับคำพูดจริง (ยาวไม่เกิน 15 ตัวอักษรต่อวลี เพื่อไม่ให้ซับขึ้น 2 บรรทัด)
 4. ห้ามเอ่ยชื่อแพลตฟอร์ม เช่น TikTok, Shopee, YouTube, Facebook ในสคริปต์
 
-ตอบกลับเป็น JSON เท่านั้น ไม่ต้องใส่ \`\`\`json ครอบ:
-{"critiqueNote":"สรุปสั้นๆ ว่าแก้จุดบกพร่องอะไรไป","finalScript":"บทพูดฉบับสมบูรณ์","captions":["วลี 1","วลี 2","วลี 3"]}
+ข้อมูลสินค้า: ${productInfo}
+แนวทางการเล่า: ${strategyRule}
+
+ตอบกลับเป็น JSON เท่านั้น:
+{"critiqueNote":"สรุปสั้นๆ ว่าแก้จุดไหนให้ลื่นขึ้น","finalScript":"บทพูดที่แก้แล้ว","captions":["วลี 1","วลี 2","วลี 3"]}
 `.trim();
+
+  const parts = [{ text: prompt }, ...imageParts.slice(0, 2)];
 
   let chosenModel = null;
   let parsed = null;
@@ -98,10 +146,10 @@ export async function createScriptSinglePass({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
+          contents: [{ parts }],
           generationConfig: {
-            temperature: 0.65,
-            maxOutputTokens: 600
+            temperature: 0.72,
+            maxOutputTokens: 650
           }
         })
       }
@@ -110,15 +158,7 @@ export async function createScriptSinglePass({
     if (!res.ok) {
       const errBody = await res.text().catch(() => "");
       lastErrorMsg = `${candidate} (${res.status}): ${errBody.slice(0, 90)}`;
-      if (
-        res.status === 404 ||
-        res.status === 400 ||
-        res.status === 429 ||
-        res.status === 500 ||
-        res.status === 503
-      ) {
-        continue;
-      }
+      if ([400, 404, 429, 500, 503].includes(res.status)) continue;
       throw new Error(`สร้างสคริปต์ไม่สำเร็จ ${lastErrorMsg}`);
     }
 
@@ -132,10 +172,11 @@ export async function createScriptSinglePass({
       break;
     } else if (rawText.trim()) {
       chosenModel = candidate;
+      const cleanScript = rawText.replace(/```json|```/g, "").trim();
       parsed = {
-        critiqueNote: "ปรับบทพูดให้กระชับพร้อมพากย์",
-        finalScript: rawText.replace(/```json|```/g, "").trim(),
-        captions: chunkIntoSingleLines(rawText)
+        critiqueNote: "ปรับโทนให้เล่าสนุกและเป็นกันเองขึ้น",
+        finalScript: cleanScript,
+        captions: chunkIntoSingleLines(cleanScript)
       };
       break;
     }
@@ -148,19 +189,20 @@ export async function createScriptSinglePass({
   const finalScript = String(parsed.finalScript || "").trim();
   const captions =
     Array.isArray(parsed.captions) && parsed.captions.length > 0
-      ? parsed.captions.map((line) => clampSingleLine(String(line)))
+      ? parsed.captions.map((line) => clampSingleLine(String(line))).filter(Boolean)
       : chunkIntoSingleLines(finalScript);
 
   return {
     modelUsed: chosenModel,
-    critiqueNote: String(parsed.critiqueNote || "ตรวจสอบความกระชับและกฎแพลตฟอร์มแล้ว"),
+    critiqueNote: String(parsed.critiqueNote || "ปรับโทนให้เล่าสนุกและลื่นหูแล้ว"),
     finalScript,
     captions
   };
 }
 
 export async function generateVoiceTrack({ apiKey, script, voiceName }) {
-  const cacheKey = `${voiceName}::${script.trim()}`;
+  const cleanScript = script.trim();
+  const cacheKey = `${voiceName}::${cleanScript}`;
   const hit = Store.getCachedAudio(cacheKey);
   if (hit) {
     return { blob: hit, sourceLabel: "แคชในเครื่อง (ไม่เสียโทเคนเพิ่ม)" };
@@ -176,15 +218,7 @@ export async function generateVoiceTrack({ apiKey, script, voiceName }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: `พากย์เสียงภาษาไทยให้น่าฟัง เป็นธรรมชาติ กระชับ แบบรีวิวสินค้าจริง อ่านเฉพาะข้อความนี้:\n${script}`
-                }
-              ]
-            }
-          ],
+          contents: [{ parts: [{ text: cleanScript }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
@@ -238,11 +272,8 @@ function pickPrioritizedModels(models) {
       }
     }
   }
-  // ให้โมเดลตระกูล gemini อื่นๆ มาก่อน gemma ที่มักคิวแน่นหรือตอบช้า
   for (const m of models) {
-    if (m.startsWith("gemini-") && !result.includes(m)) {
-      result.push(m);
-    }
+    if (m.startsWith("gemini-") && !result.includes(m)) result.push(m);
   }
   for (const m of models) {
     if (!result.includes(m)) result.push(m);
@@ -272,18 +303,18 @@ function pickPrioritizedTtsModels(ttsModels) {
 
 export function chunkIntoSingleLines(text) {
   const clean = text.replace(/\s+/g, " ").trim();
-  if (!clean) return ["ไอเทมดีน่าใช้ กดดูที่ตะกร้าเลย"];
+  if (!clean) return ["เล่าเรื่องของชิ้นนี้ให้ฟัง"];
   const tokens = clean.split(" ");
   const out = [];
   let buf = "";
 
   for (const tk of tokens) {
     const candidate = buf ? `${buf} ${tk}` : tk;
-    if (candidate.length <= 16) {
+    if (candidate.length <= 15) {
       buf = candidate;
     } else {
       if (buf) out.push(buf);
-      buf = tk.slice(0, 16);
+      buf = tk.slice(0, 15);
     }
   }
   if (buf) out.push(buf);
@@ -292,7 +323,7 @@ export function chunkIntoSingleLines(text) {
 
 function clampSingleLine(str) {
   const s = str.replace(/\s+/g, " ").trim();
-  return s.length > 17 ? `${s.slice(0, 16)}…` : s;
+  return s.length > 16 ? `${s.slice(0, 15)}…` : s;
 }
 
 function pcm16ToWav(base64Data, sampleRate) {
@@ -301,11 +332,7 @@ function pcm16ToWav(base64Data, sampleRate) {
   const buf = new ArrayBuffer(44 + len);
   const view = new DataView(buf);
 
-  const putStr = (offset, s) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
-  };
-
-  putStr(0, "RIFF");
+  writeAscii(view, 0, "RIFF");
   view.setUint32(4, 36 + len, true);
   writeAscii(view, 8, "WAVE");
   writeAscii(view, 12, "fmt ");
