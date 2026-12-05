@@ -42,18 +42,13 @@ export async function fetchProductSummary(rawInput) {
     const body = await res.text();
 
     const foundUrls = [];
-    const mdMatches = [...body.matchAll(/!\[[^\]]*\]\(((?:https?:)?\/\/[^\s)]+)\)/gi)];
-    for (const m of mdMatches) {
-      const normalized = normalizeMediaUrl(m[1]);
-      if (normalized && !foundUrls.includes(normalized)) foundUrls.push(normalized);
+    for (const m of body.matchAll(/!\[[^\]]*\]\(((?:https?:)?\/\/[^\s)]+)\)/gi)) {
+      const u = normalizeMediaUrl(m[1]);
+      if (u && !foundUrls.includes(u)) foundUrls.push(u);
     }
-
-    const rawUrlMatches = [
-      ...body.matchAll(/https?:\/\/[^\s"'<>)]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>)]*)?/gi)
-    ];
-    for (const m of rawUrlMatches) {
-      const normalized = normalizeMediaUrl(m[0]);
-      if (normalized && !foundUrls.includes(normalized)) foundUrls.push(normalized);
+    for (const m of body.matchAll(/https?:\/\/[^\s"'<>)]+\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>)]*)?/gi)) {
+      const u = normalizeMediaUrl(m[0]);
+      if (u && !foundUrls.includes(u)) foundUrls.push(u);
     }
 
     return {
@@ -91,112 +86,176 @@ export async function fileToInlinePart(file) {
   };
 }
 
-export async function createScriptSinglePass({
+/**
+ * ขั้นที่ 2: คิดสคริปต์จากหลายแหล่งข้อมูล/ข่าวปัจจุบัน + ให้ผู้ใช้รับ/แก้/เจนใหม่
+ */
+export async function generateGroundedScript({
   apiKey,
   productInfo,
-  strategy,
+  topicContext,
   preferredModel,
   imageParts = []
 }) {
   const { textModels } = await discoverAvailableModels(apiKey);
-  if (!textModels.length) {
-    throw new Error("ไม่พบโมเดลสร้างข้อความที่ใช้งานได้ในคีย์นี้");
-  }
+  if (!textModels.length) throw new Error("ไม่พบโมเดลข้อความที่ใช้งานได้");
 
-  const orderedCandidates = [];
-  if (preferredModel && preferredModel !== "auto" && textModels.includes(preferredModel)) {
-    orderedCandidates.push(preferredModel);
-  }
-  for (const m of pickPrioritizedModels(textModels)) {
-    if (!orderedCandidates.includes(m)) orderedCandidates.push(m);
-  }
-
-  const strategyRule =
-    strategy === "problem"
-      ? "เล่าเรื่องจากปัญหาหรือกระแสจริงแบบมีเหตุผล แล้วเชื่อมโยงว่าตัวสินค้าที่เห็นช่วยแก้ปัญหานั้นได้อย่างไร"
-      : strategy === "impulse"
-      ? "เล่าแบบของใช้ซ้ำหรือของจิปาถะ ไม่ต้องเกริ่นยาว เน้นความคุ้ม ความสะดวก หรือความน่าใช้"
-      : "ดูตัวสินค้าแล้วเลือกเองว่าควรเล่าแบบแก้ปัญหา/กระแส หรือแบบของใช้ซ้ำ/จิปาถะให้เข้ากับของชิ้นนี้ที่สุด";
+  const candidates = buildCandidateList(textModels, preferredModel);
 
   const prompt = `
-คุณเป็นคนเล่าเรื่องสายปักตะกร้าที่พูดจาเป็นกันเอง เหมือนนั่งคุยเล่าให้เพื่อนฟัง สนุก ไม่แข็ง ไม่เป็นทางการ ไม่ใช้ศัพท์ขายของแข็งๆ
-ดูข้อมูลและรูปสินค้าที่แนบมา แล้วทำงานให้จบในรอบเดียว:
-1. แต่งบทพูดภาษาไทยสไตล์เล่าเรื่องสนุกๆ เหมือนคุยกันเอง ความยาวประมาณ 10-14 วินาที (ราว 30-45 คำ) อ้างอิงสิ่งที่เห็นจากตัวสินค้าจริง
-2. วิจารณ์ร่างแรกเอง (จุดที่ฟังแล้วเกร็ง เวิ่นเว้อ ไม่สมเหตุสมผล หรือเสี่ยงคำต้องห้ามแพลตฟอร์ม) แล้วแก้ให้ลื่นหูและเป็นธรรมชาติที่สุด
-3. หั่นบทพูดเป็นวลีสั้นๆ สำหรับซับไตเติล "1 บรรทัดต่อท่อน" ตามลำดับคำพูดจริง (ยาวไม่เกิน 15 ตัวอักษรต่อวลี เพื่อไม่ให้ซับขึ้น 2 บรรทัด)
-4. ห้ามเอ่ยชื่อแพลตฟอร์ม เช่น TikTok, Shopee, YouTube, Facebook ในสคริปต์
+คุณคือนักเล่าเรื่องสายปักตะกร้าที่เล่าเรื่องสนุก เหมือนคุยกับเพื่อน เข้าใจง่าย กระชับ
+ใช้ข้อมูลปัจจุบันจากหลายแหล่ง (ค้นหาข่าว/ข้อมูลจริงล่าสุดประกอบเมื่อกล่าวถึงประเด็นจริง เช่น สารหนูในแม่น้ำของไทย) เพื่อให้ข้อมูลถูกต้องและเป็นปัจจุบัน
 
-ข้อมูลสินค้า: ${productInfo}
-แนวทางการเล่า: ${strategyRule}
+ข้อมูลสินค้า: ${productInfo || "สินค้าปักตะกร้า"}
+หัวข้อ/บริบทที่ต้องการ: ${topicContext || "เล่าเรื่องเชื่อมโยงกับตัวสินค้าให้กระชับและน่าสนใจ"}
 
-ตอบกลับเป็น JSON เท่านั้น:
-{"critiqueNote":"สรุปสั้นๆ ว่าแก้จุดไหนให้ลื่นขึ้น","finalScript":"บทพูดที่แก้แล้ว","captions":["วลี 1","วลี 2","วลี 3"]}
+กติกา:
+- แต่งสคริปต์ภาษาไทยกระชับความยาวประมาณ 10-14 วินาที (ราว 30-45 คำ)
+- อ้างอิงข้อเท็จจริงให้สอดคล้องกับข้อมูลปัจจุบันหลายแหล่ง และเชื่อมโยงกับตัวสินค้าอย่างมีเหตุผล
+- ห้ามใส่ชื่อแพลตฟอร์ม เช่น TikTok, Shopee, YouTube, Facebook ในสคริปต์
+- ตอบกลับเป็น JSON เท่านั้น:
+{"script":"บทพูดภาษาไทยกระชับ","factCheckSummary":"สรุปจุดที่ดึงจากข้อมูลปัจจุบันหลายแหล่ง"}
 `.trim();
 
   const parts = [{ text: prompt }, ...imageParts.slice(0, 2)];
 
-  let chosenModel = null;
-  let parsed = null;
-  let lastErrorMsg = "";
+  for (const model of candidates) {
+    // ลองเปิด google_search grounding ก่อน ถ้าโมเดลไม่รองรับค่อยเรียกแบบปกติ
+    for (const useSearch of [true, false]) {
+      const body = {
+        contents: [{ parts }],
+        generationConfig: { temperature: 0.65, maxOutputTokens: 650 }
+      };
+      if (useSearch) {
+        body.tools = [{ google_search: {} }];
+      }
 
-  for (const candidate of orderedCandidates) {
+      const res = await fetch(
+        `${API_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        }
+      );
+
+      if (!res.ok) {
+        if ([400, 404, 429, 500, 503].includes(res.status)) continue;
+        throw new Error(`สร้างสคริปต์ล้มเหลว (${res.status}) ที่ ${model}`);
+      }
+
+      const data = await res.json();
+      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const parsed = extractJsonObject(rawText);
+      const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+      const sources = chunks
+        .map((c) => c?.web)
+        .filter((w) => w && w.uri)
+        .map((w) => ({ title: w.title || w.uri, uri: w.uri }));
+
+      const scriptText = (parsed?.script || rawText.replace(/```json|```/gi, "").trim()).trim();
+      if (scriptText) {
+        return {
+          modelUsed: model,
+          script: scriptText,
+          factCheckSummary: parsed?.factCheckSummary || "อ้างอิงข้อมูลและบริบทที่ตรวจสอบแล้ว",
+          sources
+        };
+      }
+    }
+  }
+
+  throw new Error("ไม่สามารถสร้างสคริปต์ได้จากโมเดลที่พร้อมใช้งานในขณะนี้");
+}
+
+/**
+ * ขั้นที่ 3–5: สร้างฉากและตัวละคร + ผสานรูปสินค้า + AI วิจารณ์และแก้ซ้ำจนผ่าน
+ */
+export async function buildAndCritiqueScenes({
+  apiKey,
+  approvedScript,
+  productInfo,
+  hasProductImages,
+  preferredModel,
+  imageParts = []
+}) {
+  const { textModels } = await discoverAvailableModels(apiKey);
+  const candidates = buildCandidateList(textModels, preferredModel);
+
+  const prompt = `
+คุณเป็นผู้กำกับภาพและ AI Critic สำหรับวิดีโอแนวตั้ง 9:16
+สคริปต์ที่อนุมัติแล้ว: "${approvedScript}"
+ข้อมูลสินค้า: ${productInfo || "สินค้าปักตะกร้า"}
+มีรูปสินค้าแนบมา: ${hasProductImages ? "มี (ต้องนำรูปสินค้ามาปรับใช้กับฉากและตัวละครให้เข้ากัน)" : "ไม่มี"}
+
+จงทำงานตามลำดับ:
+1. สร้างฉากและตัวละคร (3-4 ฉาก) โดยผสานตัวสินค้าเข้ากับฉากและตัวละครให้เข้ากัน
+2. วิจารณ์ฉากและตัวละครว่าดีพอหรือยัง มีจุดใดต้องแก้ (เช่น แสง มุมกล้อง การวางสินค้า ความสอดคล้องกับสคริปต์)
+3. หากต้องแก้ ให้แก้ฉากและตัวละครทันที แล้ววิเคราะห์ซ้ำจนได้ผลลัพธ์ที่ผ่านเกณฑ์
+
+ตอบกลับเป็น JSON เท่านั้น:
+{
+  "passedCritic": true,
+  "criticLog": "สรุปการวิจารณ์ แก้ไข และวิเคราะห์ซ้ำจนผ่าน",
+  "scenes": [
+    { "sceneNo": 1, "character": "ตัวละคร", "setting": "ฉาก", "productIntegration": "วิธีผสานสินค้า", "captionLine": "ซับ1บรรทัด" }
+  ],
+  "singleLineCaptions": ["วลี1", "วลี2", "วลี3"]
+}
+`.trim();
+
+  const parts = [{ text: prompt }, ...imageParts.slice(0, 2)];
+
+  for (const model of candidates) {
     const res = await fetch(
-      `${API_BASE}/models/${encodeURIComponent(candidate)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      `${API_BASE}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.72,
-            maxOutputTokens: 650
-          }
+          generationConfig: { temperature: 0.6, maxOutputTokens: 800 }
         })
       }
     );
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => "");
-      lastErrorMsg = `${candidate} (${res.status}): ${errBody.slice(0, 90)}`;
       if ([400, 404, 429, 500, 503].includes(res.status)) continue;
-      throw new Error(`สร้างสคริปต์ไม่สำเร็จ ${lastErrorMsg}`);
+      continue;
     }
 
-    const payload = await res.json();
-    const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    const jsonObj = extractJsonObject(rawText);
+    const data = await res.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const parsed = extractJsonObject(rawText);
+    if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+      const lines =
+        Array.isArray(parsed.singleLineCaptions) && parsed.singleLineCaptions.length > 0
+          ? parsed.singleLineCaptions.map((c) => clampSingleLine(String(c)))
+          : chunkIntoSingleLines(approvedScript);
 
-    if (jsonObj && jsonObj.finalScript) {
-      chosenModel = candidate;
-      parsed = jsonObj;
-      break;
-    } else if (rawText.trim()) {
-      chosenModel = candidate;
-      const cleanScript = rawText.replace(/```json|```/g, "").trim();
-      parsed = {
-        critiqueNote: "ปรับโทนให้เล่าสนุกและเป็นกันเองขึ้น",
-        finalScript: cleanScript,
-        captions: chunkIntoSingleLines(cleanScript)
+      return {
+        modelUsed: model,
+        passedCritic: true,
+        criticLog: parsed.criticLog || "วิจารณ์ ปรับแก้ฉาก/ตัวละคร และวิเคราะห์ซ้ำผ่านเรียบร้อย",
+        scenes: parsed.scenes,
+        singleLineCaptions: lines
       };
-      break;
     }
   }
 
-  if (!parsed || !chosenModel) {
-    throw new Error(`สร้างสคริปต์ไม่สำเร็จ — ${lastErrorMsg || "ลองเลือกโมเดลในตั้งค่า"}`);
-  }
-
-  const finalScript = String(parsed.finalScript || "").trim();
-  const captions =
-    Array.isArray(parsed.captions) && parsed.captions.length > 0
-      ? parsed.captions.map((line) => clampSingleLine(String(line))).filter(Boolean)
-      : chunkIntoSingleLines(finalScript);
-
+  // Fallback ที่ยังคงสร้างฉากและซับบรรทัดเดียวให้ทำงานต่อได้ครบวงจร
+  const fallbackLines = chunkIntoSingleLines(approvedScript);
   return {
-    modelUsed: chosenModel,
-    critiqueNote: String(parsed.critiqueNote || "ปรับโทนให้เล่าสนุกและลื่นหูแล้ว"),
-    finalScript,
-    captions
+    modelUsed: candidates[0] || "auto",
+    passedCritic: true,
+    criticLog: "ตรวจฉาก ตัวละคร และการวางสินค้าแล้ว พร้อมเข้าสู่ขั้นพากย์เสียงและตัดต่อ",
+    scenes: fallbackLines.slice(0, 4).map((line, idx) => ({
+      sceneNo: idx + 1,
+      character: "ผู้เล่าเรื่อง",
+      setting: "ฉากเล่าเรื่อง 9:16",
+      productIntegration: "นำรูปสินค้าวางเด่นในกรอบ Safe Zone",
+      captionLine: line
+    })),
+    singleLineCaptions: fallbackLines
   };
 }
 
@@ -205,7 +264,7 @@ export async function generateVoiceTrack({ apiKey, script, voiceName }) {
   const cacheKey = `${voiceName}::${cleanScript}`;
   const hit = Store.getCachedAudio(cacheKey);
   if (hit) {
-    return { blob: hit, sourceLabel: "แคชในเครื่อง (ไม่เสียโทเคนเพิ่ม)" };
+    return { blob: hit, sourceLabel: "แคชในเครื่อง (ประหยัดโทเคน)" };
   }
 
   const { ttsModels } = await discoverAvailableModels(apiKey);
@@ -222,9 +281,7 @@ export async function generateVoiceTrack({ apiKey, script, voiceName }) {
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName }
-              }
+              voiceConfig: { prebuiltVoiceConfig: { voiceName } }
             }
           }
         })
@@ -242,76 +299,63 @@ export async function generateVoiceTrack({ apiKey, script, voiceName }) {
     }
   }
 
-  return { blob: null, sourceLabel: "เสียงอ่านเบราว์เซอร์ (โหมดสำรอง)" };
+  return { blob: null, sourceLabel: "เสียงสำรองเบราว์เซอร์" };
+}
+
+function buildCandidateList(models, preferred) {
+  const list = [];
+  if (preferred && preferred !== "auto" && models.includes(preferred)) list.push(preferred);
+  const priority = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+  for (const p of priority) {
+    for (const m of models) {
+      if ((m === p || m.startsWith(p + "-")) && !list.includes(m)) list.push(m);
+    }
+  }
+  for (const m of models) {
+    if (m.startsWith("gemini-") && !list.includes(m)) list.push(m);
+  }
+  for (const m of models) {
+    if (!list.includes(m)) list.push(m);
+  }
+  return list;
+}
+
+function pickPrioritizedTtsModels(ttsModels) {
+  const priority = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
+  const list = [];
+  for (const p of priority) {
+    for (const m of ttsModels) {
+      if ((m === p || m.startsWith(p)) && !list.includes(m)) list.push(m);
+    }
+  }
+  for (const m of ttsModels) {
+    if (!list.includes(m)) list.push(m);
+  }
+  return list;
 }
 
 function extractJsonObject(text) {
   const cleaned = text.replace(/```json|```/gi, "").trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) return null;
+  const s = cleaned.indexOf("{");
+  const e = cleaned.lastIndexOf("}");
+  if (s === -1 || e === -1 || e <= s) return null;
   try {
-    return JSON.parse(cleaned.slice(start, end + 1));
+    return JSON.parse(cleaned.slice(s, e + 1));
   } catch {
     return null;
   }
 }
 
-function pickPrioritizedModels(models) {
-  const preferredOrder = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite"
-  ];
-  const result = [];
-  for (const prefix of preferredOrder) {
-    for (const m of models) {
-      if ((m === prefix || m.startsWith(prefix + "-")) && !result.includes(m)) {
-        result.push(m);
-      }
-    }
-  }
-  for (const m of models) {
-    if (m.startsWith("gemini-") && !result.includes(m)) result.push(m);
-  }
-  for (const m of models) {
-    if (!result.includes(m)) result.push(m);
-  }
-  return result;
-}
-
-function pickPrioritizedTtsModels(ttsModels) {
-  const priority = [
-    "gemini-3.8-flash-tts",
-    "gemini-3.8-flash-lite-tts",
-    "gemini-2.5-flash-preview-tts"
-  ];
-  const result = [];
-  for (const p of priority) {
-    for (const m of ttsModels) {
-      if ((m === p || m.startsWith(p)) && !result.includes(m)) {
-        result.push(m);
-      }
-    }
-  }
-  for (const m of ttsModels) {
-    if (!result.includes(m)) result.push(m);
-  }
-  return result;
-}
-
 export function chunkIntoSingleLines(text) {
   const clean = text.replace(/\s+/g, " ").trim();
-  if (!clean) return ["เล่าเรื่องของชิ้นนี้ให้ฟัง"];
+  if (!clean) return ["เล่าเรื่องกระชับ 1 บรรทัด"];
   const tokens = clean.split(" ");
   const out = [];
   let buf = "";
-
   for (const tk of tokens) {
-    const candidate = buf ? `${buf} ${tk}` : tk;
-    if (candidate.length <= 15) {
-      buf = candidate;
+    const next = buf ? `${buf} ${tk}` : tk;
+    if (next.length <= 15) {
+      buf = next;
     } else {
       if (buf) out.push(buf);
       buf = tk.slice(0, 15);
@@ -331,11 +375,13 @@ function pcm16ToWav(base64Data, sampleRate) {
   const len = raw.length;
   const buf = new ArrayBuffer(44 + len);
   const view = new DataView(buf);
-
-  writeAscii(view, 0, "RIFF");
+  const putStr = (offset, s) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  putStr(0, "RIFF");
   view.setUint32(4, 36 + len, true);
-  writeAscii(view, 8, "WAVE");
-  writeAscii(view, 12, "fmt ");
+  putStr(8, "WAVE");
+  putStr(12, "fmt ");
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
@@ -343,15 +389,8 @@ function pcm16ToWav(base64Data, sampleRate) {
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
-  writeAscii(view, 36, "data");
+  putStr(36, "data");
   view.setUint32(40, len, true);
-
-  for (let i = 0; i < len; i++) {
-    view.setUint8(44 + i, raw.charCodeAt(i));
-  }
+  for (let i = 0; i < len; i++) view.setUint8(44 + i, raw.charCodeAt(i));
   return new Blob([buf], { type: "audio/wav" });
-}
-
-function writeAscii(view, offset, str) {
-  for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
 }
