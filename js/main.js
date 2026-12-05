@@ -22,6 +22,10 @@ const el = {
   modelDiscoveryNote: document.getElementById("modelDiscoveryNote"),
   apiStatusPill: document.getElementById("apiStatusPill"),
   apiStatusText: document.getElementById("apiStatusText"),
+  countdownBox: document.getElementById("countdownBox"),
+  countdownLabel: document.getElementById("countdownLabel"),
+  countdownMeta: document.getElementById("countdownMeta"),
+  countdownBar: document.getElementById("countdownBar"),
   inputProduct: document.getElementById("inputProduct"),
   inputTopicContext: document.getElementById("inputTopicContext"),
   inputFiles: document.getElementById("inputFiles"),
@@ -50,7 +54,50 @@ let productSummary = { text: "", imageUrls: [] };
 let approvedScriptText = "";
 let builtScenes = [];
 let syncedCaptions = [];
+let countdownTimer = null;
 const renderer = new AffiliateVideoRenderer(el.stageCanvas, el.audioPlayer);
+
+/**
+ * แถบสถานะเปอร์เซ็นต์แบบ Countdown: เริ่ม 100% -> 0% ตามเวลาโดยประมาณของแต่ละขั้น
+ * และเมื่อขั้นนั้นเสร็จจริงจะปรับลง 0% ทันที
+ */
+function startCountdown(label, estimatedSec = 8) {
+  stopCountdown();
+  el.countdownBox.classList.remove("hidden");
+  el.countdownLabel.textContent = label;
+  const startPerf = performance.now();
+  const totalMs = Math.max(1000, estimatedSec * 1000);
+
+  const update = () => {
+    const elapsedMs = performance.now() - startPerf;
+    const ratioLeft = Math.max(0, 1 - elapsedMs / totalMs);
+    const pctLeft = Math.round(ratioLeft * 100);
+    const secLeft = Math.max(0, (totalMs - elapsedMs) / 1000).toFixed(1);
+
+    el.countdownBar.style.width = `${pctLeft}%`;
+    el.countdownMeta.textContent = `เหลือ ${pctLeft}% (~${secLeft}s)`;
+  };
+
+  update();
+  countdownTimer = setInterval(update, 100);
+}
+
+function finishCountdown(doneText = "เสร็จสิ้นขั้นตอนนี้แล้ว") {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+  el.countdownLabel.textContent = doneText;
+  el.countdownBar.style.width = "0%";
+  el.countdownMeta.textContent = "เหลือ 0%";
+}
+
+function stopCountdown() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
 
 async function bootstrap() {
   Store.setTheme(Store.getTheme());
@@ -132,7 +179,8 @@ el.btnGenScript.addEventListener("click", async () => {
   }
 
   el.btnGenScript.disabled = true;
-  el.liveFeedback.textContent = "ขั้นที่ 1–2: กำลังอ่านข้อมูล/รูปสินค้า และค้นหาข้อมูลปัจจุบันจากหลายแหล่ง...";
+  startCountdown("ขั้นที่ 1–2: อ่านสินค้า + ค้นข้อมูลปัจจุบันหลายแหล่ง + แต่งสคริปต์", 9);
+  el.liveFeedback.textContent = "กำลังอ่านข้อมูล/รูปสินค้า และค้นหาข้อมูลปัจจุบันจากหลายแหล่ง...";
 
   try {
     productSummary = await fetchProductSummary(el.inputProduct.value.trim() || "สินค้าที่แนบ");
@@ -163,8 +211,10 @@ el.btnGenScript.addEventListener("click", async () => {
     }
 
     renderer.loadMedia(uploadedFiles, chunkIntoSingleLines(res.script), productSummary.imageUrls, []);
+    finishCountdown("เจนสคริปต์เสร็จแล้ว — รอคุณกดรับสคริปต์");
     el.liveFeedback.textContent = `เจนสคริปต์แล้ว (${res.factCheckSummary}) — ตรวจหรือแก้ข้อความ แล้วกด "รับสคริปต์นี้เพื่อไปต่อ"`;
   } catch (err) {
+    stopCountdown();
     el.liveFeedback.textContent = `เกิดข้อผิดพลาด: ${err.message}`;
   } finally {
     el.btnGenScript.disabled = false;
@@ -179,6 +229,7 @@ el.btnApproveScript.addEventListener("click", () => {
   el.btnApproveScript.classList.add("approved");
   el.btnApproveScript.textContent = "รับสคริปต์แล้ว ✓";
   el.btnBuildScenes.disabled = false;
+  finishCountdown("รับสคริปต์เรียบร้อย");
   el.liveFeedback.textContent = "รับสคริปต์เรียบร้อย — กดปุ่มสร้างฉาก & ตัวละคร + ผสานสินค้า + AI ตรวจแก้ ได้เลย";
 });
 
@@ -187,7 +238,8 @@ el.btnBuildScenes.addEventListener("click", async () => {
   if (!approvedScriptText) return;
   const apiKey = Store.getApiKey();
   el.btnBuildScenes.disabled = true;
-  el.liveFeedback.textContent = "ขั้นที่ 3–5: กำลังสร้างฉาก ตัวละคร ผสานรูปสินค้า และให้ AI วิจารณ์แก้ซ้ำจนผ่าน...";
+  startCountdown("ขั้นที่ 3–5: สร้างฉาก/ตัวละคร + ผสานสินค้า + AI ตรวจแก้ซ้ำ", 8);
+  el.liveFeedback.textContent = "กำลังสร้างฉาก ตัวละคร ผสานรูปสินค้า และให้ AI วิจารณ์แก้ซ้ำจนผ่าน...";
 
   try {
     const imageParts = await Promise.all(uploadedFiles.slice(0, 2).map(fileToInlinePart));
@@ -217,8 +269,10 @@ el.btnBuildScenes.addEventListener("click", async () => {
 
     renderer.loadMedia(uploadedFiles, syncedCaptions, productSummary.imageUrls, builtScenes);
     el.btnAssembleVoiceVideo.disabled = false;
+    finishCountdown("ฉากและตัวละครผ่านการตรวจเรียบร้อย");
     el.liveFeedback.textContent = "ฉากและตัวละครผ่านการตรวจและผสานสินค้าแล้ว — กดพากย์เสียง & ซิงค์ซับเข้ากับฉาก";
   } catch (err) {
+    stopCountdown();
     el.liveFeedback.textContent = `เกิดข้อผิดพลาด: ${err.message}`;
   } finally {
     el.btnBuildScenes.disabled = false;
@@ -230,7 +284,8 @@ el.btnAssembleVoiceVideo.addEventListener("click", async () => {
   if (!approvedScriptText) return;
   const apiKey = Store.getApiKey();
   el.btnAssembleVoiceVideo.disabled = true;
-  el.liveFeedback.textContent = "ขั้นที่ 6: กำลังพากย์เสียงและซิงค์ซับไตเติลบรรทัดเดียวเข้ากับจังหวะเสียง...";
+  startCountdown("ขั้นที่ 6: พากย์เสียงและซิงค์ซับไตเติล 1 บรรทัด", 7);
+  el.liveFeedback.textContent = "กำลังพากย์เสียงและซิงค์ซับไตเติลบรรทัดเดียวเข้ากับจังหวะเสียง...";
 
   try {
     const voiceRes = await generateVoiceTrack({
@@ -246,8 +301,10 @@ el.btnAssembleVoiceVideo.addEventListener("click", async () => {
     }
 
     renderer.loadMedia(uploadedFiles, syncedCaptions, productSummary.imageUrls, builtScenes);
+    finishCountdown("พากย์เสียงและซิงค์ซับเสร็จแล้ว");
     el.liveFeedback.textContent = `พร้อมใช้งาน (${voiceRes.sourceLabel}) — กด "เล่นตัวอย่าง" หรือ "ดาวน์โหลดวิดีโอ" ได้เลย`;
   } catch (err) {
+    stopCountdown();
     el.liveFeedback.textContent = `เกิดข้อผิดพลาด: ${err.message}`;
   } finally {
     el.btnAssembleVoiceVideo.disabled = false;
@@ -263,6 +320,11 @@ el.btnPreview.addEventListener("click", () => renderer.play(approvedScriptText |
 
 el.btnDownload.addEventListener("click", async () => {
   el.btnDownload.disabled = true;
+  const exportSec =
+    el.audioPlayer.duration && isFinite(el.audioPlayer.duration) && el.audioPlayer.duration > 1
+      ? Math.ceil(el.audioPlayer.duration)
+      : Math.max(10, Math.ceil(syncedCaptions.length * 2.1));
+  startCountdown("กำลังเรนเดอร์ไฟล์วิดีโอ 1080×1920", exportSec);
   el.liveFeedback.textContent = "กำลังเรนเดอร์ไฟล์วิดีโอ 1080×1920 พร้อมเสียงและซับ 1 บรรทัด...";
   try {
     const blob = await renderer.exportBlob();
@@ -270,8 +332,10 @@ el.btnDownload.addEventListener("click", async () => {
     a.href = URL.createObjectURL(blob);
     a.download = `aether-pipeline-${Date.now()}.webm`;
     a.click();
+    finishCountdown("ส่งออกวิดีโอเสร็จสมบูรณ์");
     el.liveFeedback.textContent = "ดาวน์โหลดวิดีโอสำเร็จแล้ว";
   } catch (err) {
+    stopCountdown();
     el.liveFeedback.textContent = `ส่งออกไม่สำเร็จ: ${err.message}`;
   } finally {
     el.btnDownload.disabled = false;
