@@ -2,9 +2,6 @@ import { Store } from "./store.js";
 
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
-/**
- * ตรวจเช็กโมเดลที่คีย์ของผู้ใช้เรียกใช้งานได้จริง
- */
 export async function discoverAvailableModels(apiKey) {
   const res = await fetch(`${API_BASE}/models?key=${encodeURIComponent(apiKey)}`);
   if (!res.ok) {
@@ -26,6 +23,7 @@ export async function discoverAvailableModels(apiKey) {
       !name.includes("tts") &&
       !name.includes("embedding") &&
       !name.includes("imagen") &&
+      !name.includes("veo") &&
       !name.includes("aqa")
   );
   const ttsModels = models.filter((name) => name.includes("tts"));
@@ -85,17 +83,13 @@ export async function createScriptSinglePass({
 3. หั่นบทพูดเป็นวลีสั้นๆ สำหรับซับไตเติล "1 บรรทัดต่อท่อน" (ไม่เกิน 16 ตัวอักษรไทยต่อท่อน)
 4. ห้ามเอ่ยชื่อแพลตฟอร์ม เช่น TikTok, Shopee, YouTube, Facebook ในสคริปต์
 
-ตอบกลับเป็น JSON ตามรูปแบบนี้เท่านั้น:
-{
-  "critiqueNote": "สรุปสั้นๆ ว่าแก้จุดบกพร่องอะไรไป",
-  "finalScript": "บทพูดฉบับสมบูรณ์",
-  "captions": ["วลี 1", "วลี 2", "วลี 3"]
-}
+ตอบกลับเป็น JSON เท่านั้น ไม่ต้องใส่ \`\`\`json ครอบ:
+{"critiqueNote":"สรุปสั้นๆ ว่าแก้จุดบกพร่องอะไรไป","finalScript":"บทพูดฉบับสมบูรณ์","captions":["วลี 1","วลี 2","วลี 3"]}
 `.trim();
 
   let chosenModel = null;
-  let payload = null;
-  let lastStatus = 404;
+  let parsed = null;
+  let lastErrorMsg = "";
 
   for (const candidate of orderedCandidates) {
     const res = await fetch(
@@ -107,34 +101,45 @@ export async function createScriptSinglePass({
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.65,
-            maxOutputTokens: 500,
-            responseMimeType: "application/json"
+            maxOutputTokens: 600
           }
         })
       }
     );
 
-    lastStatus = res.status;
-    if (res.ok) {
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      lastErrorMsg = `${candidate} (${res.status}): ${errBody.slice(0, 90)}`;
+      if (res.status === 404 || res.status === 400 || res.status === 429) {
+        continue;
+      }
+      throw new Error(`สร้างสคริปต์ไม่สำเร็จ ${lastErrorMsg}`);
+    }
+
+    const payload = await res.json();
+    const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const jsonObj = extractJsonObject(rawText);
+
+    if (jsonObj && jsonObj.finalScript) {
       chosenModel = candidate;
-      payload = await res.json();
+      parsed = jsonObj;
+      break;
+    } else if (rawText.trim()) {
+      chosenModel = candidate;
+      parsed = {
+        critiqueNote: "ปรับบทพูดให้กระชับพร้อมพากย์",
+        finalScript: rawText.replace(/```json|```/g, "").trim(),
+        captions: chunkIntoSingleLines(rawText)
+      };
       break;
     }
-    if (res.status !== 404 && res.status !== 400) {
-      throw new Error(`สร้างสคริปต์ไม่สำเร็จ (${res.status}) ที่โมเดล ${candidate}`);
-    }
   }
 
-  if (!payload || !chosenModel) {
-    throw new Error(
-      `สร้างสคริปต์ไม่สำเร็จ (${lastStatus}) ลองเลือกโมเดลในเมนู "ตั้งค่า API & เสียง" ดูครับ`
-    );
+  if (!parsed || !chosenModel) {
+    throw new Error(`สร้างสคริปต์ไม่สำเร็จ — ${lastErrorMsg || "ลองเลือกโมเดลในตั้งค่า"}`);
   }
 
-  const text = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-  const parsed = JSON.parse(text);
-
-  const finalScript = (parsed.finalScript || "").trim();
+  const finalScript = String(parsed.finalScript || "").trim();
   const captions =
     Array.isArray(parsed.captions) && parsed.captions.length > 0
       ? parsed.captions.map((line) => clampSingleLine(String(line)))
@@ -142,7 +147,7 @@ export async function createScriptSinglePass({
 
   return {
     modelUsed: chosenModel,
-    critiqueNote: parsed.critiqueNote || "ตรวจสอบความกระชับและกฎแพลตฟอร์มแล้ว",
+    critiqueNote: String(parsed.critiqueNote || "ตรวจสอบความกระชับและกฎแพลตฟอร์มแล้ว"),
     finalScript,
     captions
   };
@@ -198,6 +203,18 @@ export async function generateVoiceTrack({ apiKey, script, voiceName }) {
   }
 
   return { blob: null, sourceLabel: "เสียงอ่านเบราว์เซอร์ (โหมดสำรอง)" };
+}
+
+function extractJsonObject(text) {
+  const cleaned = text.replace(/```json|```/gi, "").trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start === -1 || end === -1 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
 }
 
 function pickPrioritizedModels(models) {
@@ -272,11 +289,7 @@ function pcm16ToWav(base64Data, sampleRate) {
   const buf = new ArrayBuffer(44 + len);
   const view = new DataView(buf);
 
-  const putStr = (offset, s) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
-  };
-
-  putStr(0, "RIFF");
+  writeAscii(view, 0, "RIFF");
   view.setUint32(4, 36 + len, true);
   writeAscii(view, 8, "WAVE");
   writeAscii(view, 12, "fmt ");
