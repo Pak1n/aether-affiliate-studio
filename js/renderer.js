@@ -4,34 +4,24 @@ export class AffiliateVideoRenderer {
     this.ctx = canvas.getContext("2d");
     this.audioEl = audioEl;
     this.mediaItems = [];
-    this.captions = ["กดดูสินค้าที่ตะกร้าได้เลย"];
+    this.scenes = [];
+    this.captions = ["รอรับสคริปต์และสร้างฉาก"];
     this.animId = null;
     this.playing = false;
     this.playbackStartPerf = 0;
   }
 
-  loadMedia(files, captions, remoteImageUrls = []) {
-    if (Array.isArray(captions) && captions.length > 0) {
-      this.captions = captions;
-    }
+  loadMedia(files, captions, remoteImageUrls = [], scenes = []) {
+    if (Array.isArray(captions) && captions.length > 0) this.captions = captions;
+    if (Array.isArray(scenes)) this.scenes = scenes;
     this.mediaItems = [];
 
     for (const file of files) {
       const url = URL.createObjectURL(file);
-      if (file.type.startsWith("video/")) {
-        const video = document.createElement("video");
-        video.src = url;
-        video.muted = true;
-        video.loop = true;
-        video.playsInline = true;
-        video.play().catch(() => {});
-        this.mediaItems.push({ kind: "video", node: video });
-      } else {
-        const img = new Image();
-        img.src = url;
-        img.onload = () => this.renderAt(this.getCurrentSec());
-        this.mediaItems.push({ kind: "image", node: img });
-      }
+      const img = new Image();
+      img.src = url;
+      img.onload = () => this.renderAt(this.getCurrentSec());
+      this.mediaItems.push(img);
     }
 
     const urls = Array.isArray(remoteImageUrls)
@@ -42,31 +32,27 @@ export class AffiliateVideoRenderer {
 
     if (this.mediaItems.length === 0 && urls.length > 0) {
       for (const u of urls) {
-        this.addRemoteImage(u);
+        const img = new Image();
+        let retried = false;
+        img.crossOrigin = "anonymous";
+        img.onload = () => this.renderAt(this.getCurrentSec());
+        img.onerror = () => {
+          if (!retried) {
+            retried = true;
+            img.removeAttribute("crossOrigin");
+            img.src = u;
+          }
+        };
+        img.src = u;
+        this.mediaItems.push(img);
       }
     }
 
     this.renderAt(0);
   }
 
-  addRemoteImage(url) {
-    const img = new Image();
-    let triedWithoutCors = false;
-    img.crossOrigin = "anonymous";
-    img.onload = () => this.renderAt(this.getCurrentSec());
-    img.onerror = () => {
-      if (!triedWithoutCors) {
-        triedWithoutCors = true;
-        img.removeAttribute("crossOrigin");
-        img.src = url;
-      }
-    };
-    img.src = url;
-    this.mediaItems.push({ kind: "image", node: img });
-  }
-
   setCaptions(captions) {
-    this.captions = captions.length ? captions : ["กดดูสินค้าที่ตะกร้าได้เลย"];
+    this.captions = captions.length ? captions : ["รอรับสคริปต์และสร้างฉาก"];
     this.renderAt(this.getCurrentSec());
   }
 
@@ -84,14 +70,12 @@ export class AffiliateVideoRenderer {
     const lines = this.captions;
     if (!lines.length) return "";
     const weights = lines.map((l) => Math.max(4, l.replace(/\s+/g, "").length));
-    const totalWeight = weights.reduce((acc, n) => acc + n, 0);
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
     let cursor = 0;
     for (let i = 0; i < lines.length; i++) {
-      const segLen = (weights[i] / totalWeight) * totalDuration;
-      if (sec >= cursor && sec <= cursor + segLen + 0.05) {
-        return lines[i];
-      }
-      cursor += segLen;
+      const seg = (weights[i] / totalWeight) * totalDuration;
+      if (sec >= cursor && sec <= cursor + seg + 0.05) return lines[i];
+      cursor += seg;
     }
     return lines[lines.length - 1];
   }
@@ -100,47 +84,55 @@ export class AffiliateVideoRenderer {
     const { width: w, height: h } = this.canvas;
     const ctx = this.ctx;
 
-    const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-    bgGrad.addColorStop(0, "#f5f5f7");
-    bgGrad.addColorStop(1, "#e5e5ea");
-    ctx.fillStyle = bgGrad;
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, "#f5f5f7");
+    grad.addColorStop(1, "#e5e5ea");
+    ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    const shotDuration = 1.5;
-    const shotIndex = Math.floor(sec / shotDuration);
-    const localProgress = (sec % shotDuration) / shotDuration;
-    const scaleBoost = 1 + localProgress * 0.08;
+    const shotDur = 1.6;
+    const shotIdx = Math.floor(sec / shotDur);
+    const zoom = 1 + ((sec % shotDur) / shotDur) * 0.08;
 
-    const readyItems = this.mediaItems.filter((item) =>
-      item.kind === "video"
-        ? item.node.readyState >= 2
-        : item.node.complete && item.node.naturalWidth > 0
-    );
-
-    if (readyItems.length > 0) {
-      const active = readyItems[shotIndex % readyItems.length];
-      const el = active.node;
-      const sw = active.kind === "video" ? el.videoWidth : el.naturalWidth;
-      const sh = active.kind === "video" ? el.videoHeight : el.naturalHeight;
-      const ratio = Math.max(w / sw, h / sh) * scaleBoost;
-      const dw = sw * ratio;
-      const dh = sh * ratio;
-      ctx.drawImage(el, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    const readyImgs = this.mediaItems.filter((img) => img.complete && img.naturalWidth > 0);
+    if (readyImgs.length > 0) {
+      const img = readyImgs[shotIdx % readyImgs.length];
+      const ratio = Math.max(w / img.naturalWidth, h / img.naturalHeight) * zoom;
+      const dw = img.naturalWidth * ratio;
+      const dh = img.naturalHeight * ratio;
+      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
     } else {
       ctx.fillStyle = "#1d1d1f";
       ctx.font = "600 40px 'Noto Sans Thai', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("กำลังดึงรูปสินค้าหรือรอแนบรูป...", w * 0.48, h * 0.42);
+      ctx.fillText("แนบรูปหรือลิงก์สินค้าเพื่อแสดงในฉาก", w * 0.48, h * 0.36);
     }
 
+    // แสดงข้อมูลฉาก/ตัวละครที่ผ่านการตรวจแบบคลีนด้านบน (ไม่ใช้ชื่อแพลตฟอร์ม)
+    if (this.scenes.length > 0) {
+      const activeScene = this.scenes[shotIdx % this.scenes.length];
+      ctx.save();
+      ctx.fillStyle = "rgba(18, 19, 23, 0.72)";
+      ctx.beginPath();
+      ctx.roundRect(64, 90, w - 128, 86, 18);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "600 32px 'Noto Sans Thai', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const label = `${activeScene.character || "ฉาก"} • ${activeScene.setting || ""}`.slice(0, 42);
+      ctx.fillText(label, w / 2, 133);
+      ctx.restore();
+    }
+
+    // ซับไตเติล 1 บรรทัด ใน Safe Zone สัมพันธ์กับจังหวะเสียงพูด
     const totalDuration =
       this.audioEl.duration && isFinite(this.audioEl.duration) && this.audioEl.duration > 1
         ? this.audioEl.duration
-        : Math.max(8, this.captions.length * 2.2);
+        : Math.max(8, this.captions.length * 2.1);
 
-    const activeCaption = this.getCaptionAtSec(sec, totalDuration);
-
-    if (activeCaption) {
+    const activeLine = this.getCaptionAtSec(sec, totalDuration);
+    if (activeLine) {
       ctx.save();
       ctx.font = "700 50px 'Noto Sans Thai', 'Inter', sans-serif";
       ctx.textAlign = "center";
@@ -148,8 +140,8 @@ export class AffiliateVideoRenderer {
 
       const safeX = w * 0.455;
       const safeY = h * 0.64;
-      const textWidth = ctx.measureText(activeCaption).width;
-      const pillW = Math.min(w * 0.76, textWidth + 68);
+      const textW = ctx.measureText(activeLine).width;
+      const pillW = Math.min(w * 0.76, textW + 68);
       const pillH = 84;
 
       ctx.fillStyle = "rgba(18, 19, 23, 0.84)";
@@ -158,7 +150,7 @@ export class AffiliateVideoRenderer {
       ctx.fill();
 
       ctx.fillStyle = "#ffffff";
-      ctx.fillText(activeCaption, safeX, safeY + 2, pillW - 32);
+      ctx.fillText(activeLine, safeX, safeY + 2, pillW - 32);
       ctx.restore();
     }
   }
@@ -182,18 +174,15 @@ export class AffiliateVideoRenderer {
       if (!this.playing) return;
       const sec = this.getCurrentSec();
       this.renderAt(sec);
-
-      const hasAudioEnded = this.audioEl.src && this.audioEl.ended;
-      const fallbackDone = !this.audioEl.src && sec >= Math.max(9, this.captions.length * 2.2);
-
-      if (!hasAudioEnded && !fallbackDone) {
+      const audioDone = this.audioEl.src && this.audioEl.ended;
+      const fallbackDone = !this.audioEl.src && sec >= Math.max(9, this.captions.length * 2.1);
+      if (!audioDone && !fallbackDone) {
         this.animId = requestAnimationFrame(loop);
       } else {
         this.renderAt(0);
         this.stop();
       }
     };
-
     this.animId = requestAnimationFrame(loop);
   }
 
@@ -209,10 +198,9 @@ export class AffiliateVideoRenderer {
     const duration =
       this.audioEl.duration && isFinite(this.audioEl.duration) && this.audioEl.duration > 1
         ? Math.ceil(this.audioEl.duration)
-        : Math.max(10, Math.ceil(this.captions.length * 2.2));
+        : Math.max(10, Math.ceil(this.captions.length * 2.1));
 
     const stream = this.canvas.captureStream(30);
-
     if (this.audioEl.src) {
       try {
         const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -220,31 +208,26 @@ export class AffiliateVideoRenderer {
         const dest = ctx.createMediaStreamDestination();
         src.connect(dest);
         src.connect(ctx.destination);
-        dest.stream.getAudioTracks().forEach((track) => stream.addTrack(track));
+        dest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
         this.audioEl.currentTime = 0;
         await this.audioEl.play();
-      } catch {
-        // กรณีเบราว์เซอร์จำกัดการดึงเสียงซ้ำ
-      }
+      } catch {}
     }
 
     const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
       ? "video/webm;codecs=vp9"
       : "video/webm";
-
     const recorder = new MediaRecorder(stream, { mimeType: mime });
     const chunks = [];
     recorder.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
     };
-
     const finished = new Promise((resolve) => {
       recorder.onstop = () => resolve(new Blob(chunks, { type: mime }));
     });
 
     recorder.start();
     const start = performance.now();
-
     await new Promise((resolve) => {
       const step = (now) => {
         const sec =
@@ -260,7 +243,6 @@ export class AffiliateVideoRenderer {
       };
       requestAnimationFrame(step);
     });
-
     recorder.stop();
     if (!this.audioEl.paused) this.audioEl.pause();
     return finished;
