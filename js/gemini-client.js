@@ -3,7 +3,7 @@ import { Store } from "./store.js";
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 /**
- * ตรวจเช็กโมเดลที่คีย์ของผู้ใช้เรียกใช้งานได้จริง เพื่อตัดปัญหา 404 ถาวร
+ * ตรวจเช็กโมเดลที่คีย์ของผู้ใช้เรียกใช้งานได้จริง
  */
 export async function discoverAvailableModels(apiKey) {
   const res = await fetch(`${API_BASE}/models?key=${encodeURIComponent(apiKey)}`);
@@ -14,10 +14,20 @@ export async function discoverAvailableModels(apiKey) {
 
   const data = await res.json();
   const models = (data.models || [])
-    .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+    .filter(
+      (m) =>
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes("generateContent")
+    )
     .map((m) => m.name.replace(/^models\//, ""));
 
-  const textModels = models.filter((name) => !name.includes("tts") && !name.includes("embedding") && !name.includes("imagen"));
+  const textModels = models.filter(
+    (name) =>
+      !name.includes("tts") &&
+      !name.includes("embedding") &&
+      !name.includes("imagen") &&
+      !name.includes("aqa")
+  );
   const ttsModels = models.filter((name) => name.includes("tts"));
 
   return { allModels: models, textModels, ttsModels };
@@ -38,15 +48,23 @@ export async function fetchProductSummary(rawInput) {
   }
 }
 
-export async function createScriptSinglePass({ apiKey, productInfo, strategy, preferredModel }) {
+export async function createScriptSinglePass({
+  apiKey,
+  productInfo,
+  strategy,
+  preferredModel
+}) {
   const { textModels } = await discoverAvailableModels(apiKey);
-  const chosenModel =
-    preferredModel && preferredModel !== "auto" && textModels.includes(preferredModel)
-      ? preferredModel
-      : pickBestTextModel(textModels);
+  if (!textModels.length) {
+    throw new Error("ไม่พบโมเดลสร้างข้อความที่ใช้งานได้ในคีย์นี้");
+  }
 
-  if (!chosenModel) {
-    throw new Error("ไม่พบโมเดลสร้างข้อความที่รองรับในคีย์นี้");
+  const orderedCandidates = [];
+  if (preferredModel && preferredModel !== "auto" && textModels.includes(preferredModel)) {
+    orderedCandidates.push(preferredModel);
+  }
+  for (const m of pickPrioritizedModels(textModels)) {
+    if (!orderedCandidates.includes(m)) orderedCandidates.push(m);
   }
 
   const strategyRule =
@@ -75,24 +93,44 @@ export async function createScriptSinglePass({ apiKey, productInfo, strategy, pr
 }
 `.trim();
 
-  const res = await fetch(`${API_BASE}/models/${chosenModel}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.65,
-        maxOutputTokens: 500,
-        responseMimeType: "application/json"
-      }
-    })
-  });
+  let chosenModel = null;
+  let payload = null;
+  let lastStatus = 404;
 
-  if (!res.ok) {
-    throw new Error(`สร้างสคริปต์ไม่สำเร็จ (${res.status})`);
+  for (const candidate of orderedCandidates) {
+    const res = await fetch(
+      `${API_BASE}/models/${encodeURIComponent(candidate)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.65,
+            maxOutputTokens: 500,
+            responseMimeType: "application/json"
+          }
+        })
+      }
+    );
+
+    lastStatus = res.status;
+    if (res.ok) {
+      chosenModel = candidate;
+      payload = await res.json();
+      break;
+    }
+    if (res.status !== 404 && res.status !== 400) {
+      throw new Error(`สร้างสคริปต์ไม่สำเร็จ (${res.status}) ที่โมเดล ${candidate}`);
+    }
   }
 
-  const payload = await res.json();
+  if (!payload || !chosenModel) {
+    throw new Error(
+      `สร้างสคริปต์ไม่สำเร็จ (${lastStatus}) ลองเลือกโมเดลในเมนู "ตั้งค่า API & เสียง" ดูครับ`
+    );
+  }
+
   const text = payload?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
   const parsed = JSON.parse(text);
 
@@ -118,32 +156,35 @@ export async function generateVoiceTrack({ apiKey, script, voiceName }) {
   }
 
   const { ttsModels } = await discoverAvailableModels(apiKey);
-  const ttsModel = pickBestTtsModel(ttsModels);
+  const orderedTts = pickPrioritizedTtsModels(ttsModels);
 
-  if (ttsModel) {
-    const res = await fetch(`${API_BASE}/models/${ttsModel}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              {
-                text: `พากย์เสียงภาษาไทยให้น่าฟัง เป็นธรรมชาติ กระชับ แบบรีวิวสินค้าจริง อ่านเฉพาะข้อความนี้:\n${script}`
+  for (const ttsModel of orderedTts) {
+    const res = await fetch(
+      `${API_BASE}/models/${encodeURIComponent(ttsModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text: `พากย์เสียงภาษาไทยให้น่าฟัง เป็นธรรมชาติ กระชับ แบบรีวิวสินค้าจริง อ่านเฉพาะข้อความนี้:\n${script}`
+                }
+              ]
+            }
+          ],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName }
               }
-            ]
-          }
-        ],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName }
             }
           }
-        }
-      })
-    });
+        })
+      }
+    );
 
     if (res.ok) {
       const data = await res.json();
@@ -156,26 +197,48 @@ export async function generateVoiceTrack({ apiKey, script, voiceName }) {
     }
   }
 
-  // Fallback หากคีย์ยังไม่เปิดใช้โมเดล TTS ให้ใช้เสียงอ่านของเบราว์เซอร์แทนเพื่อไม่ให้ระบบหยุดชะงัก
   return { blob: null, sourceLabel: "เสียงอ่านเบราว์เซอร์ (โหมดสำรอง)" };
 }
 
-function pickBestTextModel(models) {
-  const priority = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
-  for (const p of priority) {
-    const found = models.find((m) => m === p || m.startsWith(p));
-    if (found) return found;
+function pickPrioritizedModels(models) {
+  const preferredOrder = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite"
+  ];
+  const result = [];
+  for (const prefix of preferredOrder) {
+    for (const m of models) {
+      if ((m === prefix || m.startsWith(prefix + "-")) && !result.includes(m)) {
+        result.push(m);
+      }
+    }
   }
-  return models[0] || null;
+  for (const m of models) {
+    if (!result.includes(m)) result.push(m);
+  }
+  return result;
 }
 
-function pickBestTtsModel(ttsModels) {
-  const priority = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"];
+function pickPrioritizedTtsModels(ttsModels) {
+  const priority = [
+    "gemini-3.8-flash-tts",
+    "gemini-3.8-flash-lite-tts",
+    "gemini-2.5-flash-preview-tts"
+  ];
+  const result = [];
   for (const p of priority) {
-    const found = ttsModels.find((m) => m === p || m.startsWith(p));
-    if (found) return found;
+    for (const m of ttsModels) {
+      if ((m === p || m.startsWith(p)) && !result.includes(m)) {
+        result.push(m);
+      }
+    }
   }
-  return ttsModels[0] || null;
+  for (const m of ttsModels) {
+    if (!result.includes(m)) result.push(m);
+  }
+  return result;
 }
 
 export function chunkIntoSingleLines(text) {
@@ -215,8 +278,8 @@ function pcm16ToWav(base64Data, sampleRate) {
 
   putStr(0, "RIFF");
   view.setUint32(4, 36 + len, true);
-  putStr(8, "WAVE");
-  putStr(12, "fmt ");
+  writeAscii(view, 8, "WAVE");
+  writeAscii(view, 12, "fmt ");
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
@@ -224,11 +287,15 @@ function pcm16ToWav(base64Data, sampleRate) {
   view.setUint32(28, sampleRate * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
-  putStr(36, "data");
+  writeAscii(view, 36, "data");
   view.setUint32(40, len, true);
 
   for (let i = 0; i < len; i++) {
     view.setUint8(44 + i, raw.charCodeAt(i));
   }
   return new Blob([buf], { type: "audio/wav" });
+}
+
+function writeAscii(view, offset, str) {
+  for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
 }
