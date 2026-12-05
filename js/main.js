@@ -2,6 +2,7 @@ import { Store } from "./store.js";
 import {
   discoverAvailableModels,
   fetchProductSummary,
+  fileToInlinePart,
   createScriptSinglePass,
   generateVoiceTrack,
   chunkIntoSingleLines
@@ -41,6 +42,7 @@ const el = {
 
 let currentStrategy = "auto";
 let uploadedFiles = [];
+let detectedRemoteImages = [];
 const renderer = new AffiliateVideoRenderer(el.stageCanvas, el.audioPlayer);
 
 async function bootstrap() {
@@ -151,7 +153,7 @@ el.inputFiles.addEventListener("change", () => {
   el.assetStrip.innerHTML = uploadedFiles
     .map((f) => `<span class="asset-tag">${escapeHtml(f.name)}</span>`)
     .join("");
-  renderer.loadMedia(uploadedFiles, chunkIntoSingleLines(el.editorScript.value));
+  renderer.loadMedia(uploadedFiles, chunkIntoSingleLines(el.editorScript.value), detectedRemoteImages);
 });
 
 el.editorScript.addEventListener("input", () => {
@@ -175,32 +177,37 @@ el.btnGenerateAll.addEventListener("click", async () => {
 
   const productRaw = el.inputProduct.value.trim();
   if (!productRaw && uploadedFiles.length === 0) {
-    el.liveFeedback.textContent = "กรุณาวางลิงก์สินค้าหรือพิมพ์รายละเอียดสินค้าก่อนครับ";
+    el.liveFeedback.textContent = "กรุณาวางลิงก์สินค้าหรือแนบรูป/พิมพ์รายละเอียดสินค้าก่อนครับ";
     return;
   }
 
   el.btnGenerateAll.disabled = true;
   try {
     setStepState(1, "running");
-    el.liveFeedback.textContent = "กำลังดึงข้อมูลและวิเคราะห์จุดขายสินค้า...";
-    const productInfo = await fetchProductSummary(productRaw || "สินค้าปักตะกร้าคุณภาพดี");
+    el.liveFeedback.textContent = "กำลังดูข้อมูลและรูปสินค้า...";
+    const summary = await fetchProductSummary(productRaw || "สินค้าที่แนบรูป");
+    detectedRemoteImages = summary.imageUrls || [];
+
+    const imageFilesOnly = uploadedFiles.filter((f) => f.type.startsWith("image/"));
+    const imageParts = await Promise.all(imageFilesOnly.slice(0, 2).map(fileToInlinePart));
 
     setStepState(2, "running");
-    el.liveFeedback.textContent = "AI กำลังแต่งสคริปต์ วิจารณ์จุดอ่อน และปรับแก้เอง...";
+    el.liveFeedback.textContent = "AI กำลังดูสินค้า แต่งเรื่องสนุกๆ วิจารณ์ และแก้สคริปต์เอง...";
     const scriptResult = await createScriptSinglePass({
       apiKey,
-      productInfo,
+      productInfo: summary.text,
       strategy: currentStrategy,
-      preferredModel: Store.getTextModel()
+      preferredModel: Store.getTextModel(),
+      imageParts
     });
 
     el.editorScript.value = scriptResult.finalScript;
     el.critiqueTag.classList.remove("hidden");
     renderSubtitleChips(scriptResult.captions);
-    renderer.loadMedia(uploadedFiles, scriptResult.captions);
+    renderer.loadMedia(uploadedFiles, scriptResult.captions, detectedRemoteImages);
 
     setStepState(3, "running");
-    el.liveFeedback.textContent = `แก้สคริปต์แล้ว (${scriptResult.critiqueNote}) — กำลังสร้างเสียงพากย์...`;
+    el.liveFeedback.textContent = `แก้สคริปต์แล้ว (${scriptResult.critiqueNote}) — กำลังพากย์เสียง...`;
     const voiceResult = await generateVoiceTrack({
       apiKey,
       script: scriptResult.finalScript,
